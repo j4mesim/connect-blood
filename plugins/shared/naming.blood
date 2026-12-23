@@ -1,6 +1,6 @@
 /// Blood names for what a schema declares. Messages and enums arrive with theirs from `proto.gen`, which keeps the rest of
 /// its naming to itself; these follow the same rules.
-namespace connect_gen
+namespace protoc_gen
 
 /// Words that can't be a name unless written `r#word`.
 priv const KEYWORDS: [str; 67] = [
@@ -12,13 +12,13 @@ priv const KEYWORDS: [str; 67] = [
     "view", "where", "while",
 ]
 
-priv fn ident(name: str) -> str {
+pub fn ident(name: str) -> str {
     for word in KEYWORDS { if word == name { return "r#${name}" } }
     name.clone()
 }
 
 /// A dotted package, with each part escaped.
-priv fn namespace_of(package: str) -> str {
+pub fn namespace_of(package: str) -> str {
     let out: str = ""
     for part in package.split(".") {
         if !out.is_empty() { out.push(".") }
@@ -28,10 +28,10 @@ priv fn namespace_of(package: str) -> str {
 }
 
 /// `GetURL` as `get_url`.
-priv fn snake(name: str) -> str { std.text.ascii_lower_str(with_word_breaks(name)) }
+pub fn snake(name: str) -> str { std.text.ascii_lower_str(with_word_breaks(name)) }
 
 /// `BuildLog` as `BUILD_LOG`.
-priv fn screaming_snake(name: str) -> str { std.text.ascii_upper_str(with_word_breaks(name)) }
+pub fn screaming_snake(name: str) -> str { std.text.ascii_upper_str(with_word_breaks(name)) }
 
 /// `name` with a `_` before each capital that starts a word. Protobuf's names are ASCII.
 priv fn with_word_breaks(name: str) -> str {

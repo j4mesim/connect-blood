@@ -1,0 +1,10 @@
+/// `protoc_gen_blood`: `protoc-gen-blood`, which `buf generate` or `protoc` runs to write a schema's messages and enums.
+Package {
+    name: "protoc_gen_blood"
+    entry: "protoc_gen_blood.main"
+    deps: [
+        Dep { name: "protoc_gen", caps: [] }
+        Dep { name: "proto.gen", source: .Blood, caps: [] }
+    ]
+    test_deps: [Dep { name: "proto", source: .Blood }]
+}

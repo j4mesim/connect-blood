@@ -1,0 +1,9 @@
+/// `protoc_gen`: what this repo's protoc plugins share: the protocol `buf generate` and `protoc` speak to them, and how a
+/// schema's names become Blood's.
+Package {
+    name: "protoc_gen"
+    deps: [
+        Dep { name: "proto", source: .Blood, caps: [] }
+        Dep { name: "proto.gen", source: .Blood, caps: [] }
+    ]
+}

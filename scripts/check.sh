@@ -2,7 +2,7 @@
 # check.sh runs what CI runs. Needs scripts/setup.sh first.
 #
 #   bash scripts/check.sh              everything below except mutants
-#   bash scripts/check.sh generate     builds the plugin and regenerates every generated/ folder
+#   bash scripts/check.sh generate     builds the plugins and regenerates every generated/ folder
 #   bash scripts/check.sh test         typechecks, and runs the tests plain and with sanitizers
 #   bash scripts/check.sh fuzz         runs the property tests on many more inputs
 #   bash scripts/check.sh conformance  runs Connect's conformance suite, plain and with AddressSanitizer
@@ -20,20 +20,23 @@ cd "$root"
 mkdir -p target
 blood pkg fetch
 
-build_plugin() { blood build connect_gen.main --release -o target/protoc-gen-connect-blood; }
+build_plugins() {
+	blood build protoc_gen_blood.main --release -o target/protoc-gen-blood
+	blood build protoc_gen_connect.main --release -o target/protoc-gen-connect-blood
+}
 
 generate() {
-	build_plugin
+	build_plugins
 	local folder
-	for folder in plugin example conformance; do (cd "$folder" && buf generate); done
+	for folder in plugins/shared example conformance; do (cd "$folder" && buf generate); done
 }
 
 # Generated files that don't match the plugin would leave the tests checking old code.
 generated_is_current() {
 	generate
-	[[ -z $(git status --porcelain -- '*/generated') ]] || {
+	[[ -z $(git status --porcelain -- '**/generated') ]] || {
 		echo "generated files are out of date; commit what \`check.sh generate\` wrote:" >&2
-		git status --short -- '*/generated' >&2
+		git status --short -- '**/generated' >&2
 		return 1
 	}
 }
@@ -41,7 +44,7 @@ generated_is_current() {
 tests() {
 	blood check
 	blood lint connectrpc/
-	blood test connectrpc/ plugin/ example/
+	blood test connectrpc/ plugins/shared/ plugins/blood/ plugins/connect/ example/
 	blood test connectrpc/ example/ --asan
 	blood test connectrpc/ example/ --ubsan
 }
@@ -64,7 +67,7 @@ conformance() {
 
 # Names can clash there that don't in this workspace, and `needs` can ask for more than README.md grants.
 consumer() {
-	build_plugin
+	build_plugins
 	local folder
 	folder=$(mktemp -d)
 	git clone -q "$root" "$folder/connect-blood"
@@ -74,6 +77,10 @@ consumer() {
 	cat >"$folder/app/buf.gen.yaml" <<-END
 		version: v2
 		plugins:
+		  - local: $root/target/protoc-gen-blood
+		    out: src/generated
+		    include_imports: true
+		    include_wkt: true
 		  - local: $root/target/protoc-gen-connect-blood
 		    out: src/generated
 		    include_imports: true

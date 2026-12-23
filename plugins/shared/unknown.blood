@@ -1,15 +1,15 @@
 /// Blood's own generator refuses an enum value like `STATUS_UNKNOWN`: its variant would be `Unknown`, which every
 /// generated enum has for numbers the schema doesn't list. Here such a value goes in as `STATUS_UNKNOWN_VALUE`, so its
 /// variant is `UnknownValue`. JSON still needs the schema's own name, so the old names are kept.
-namespace connect_gen
+namespace protoc_gen
 
 /// The schema's names for renamed values, by [[value_key]].
-priv struct Renamed { names: std.Map<str, str> }
+pub struct Renamed { priv names: std.Map<str, str> }
 
 priv fn value_key(enum_name: str, value: str) -> str { "${enum_name}/${value}" }
 
 /// The name `value` has in the schema.
-priv fn original_name(r: Renamed, enum_name: str, value: str) -> str { r.names.lookup_str(value_key(enum_name, value)) ?? value }
+pub fn original_name(r: Renamed, enum_name: str, value: str) -> str { r.names.lookup_str(value_key(enum_name, value)) ?? value }
 
 priv fn rename_unknown(mut files: Vec<plugin.FileDescriptorProto>) -> Renamed {
     let r = Renamed { names: std.Map.new<str, str>() }

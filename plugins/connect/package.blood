@@ -1,0 +1,11 @@
+/// `protoc_gen_connect`: `protoc-gen-connect-blood`, which `buf generate` or `protoc` runs to write a schema's Connect
+/// clients and servers. They use the messages `protoc-gen-blood` writes.
+Package {
+    name: "protoc_gen_connect"
+    entry: "protoc_gen_connect.main"
+    deps: [
+        Dep { name: "protoc_gen", caps: [] }
+        Dep { name: "proto.gen", source: .Blood, caps: [] }
+    ]
+    test_deps: [Dep { name: "proto", source: .Blood }]
+}
