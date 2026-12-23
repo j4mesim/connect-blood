@@ -17,6 +17,7 @@ Build the plugin that generates code:
 
 ```sh
 git clone https://github.com/j4mesim/connect-blood && cd connect-blood
+blood pkg fetch
 blood build connect_gen.main --release -o protoc-gen-connect-blood
 ```
 

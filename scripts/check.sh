@@ -18,6 +18,7 @@ if ! has_blood || ! has_buf || ! has_suite; then
 fi
 cd "$root"
 mkdir -p target
+blood pkg fetch
 
 build_plugin() { blood build connect_gen.main --release -o target/protoc-gen-connect-blood; }
 
