@@ -1,0 +1,25 @@
+/// Writes `.pb.blood`: a schema's messages and enums, by Blood's own generator. Code for a schema's services comes from
+/// another plugin, so gRPC and Connect can share one set of messages.
+namespace protoc_gen_blood
+
+priv const PLUGIN: str = "protoc-gen-blood"
+
+pub fn main() needs { std.sys.Stdio, std.sys.Process } fails { std.sys.IoError } {
+    protoc_gen.run(PLUGIN, { request => try generate(request) })?
+}
+
+/// A `.pb.blood` for each file asked for.
+priv fn generate(request: protoc_gen.Request) -> Vec<protoc_gen.Output> fails { protoc_gen.Refusal } {
+    let messages = try { proto.gen.generate_selected(request.schema, request.asked)? } catch {
+        proto.gen.MissingSchema { path } => fail protoc_gen.Refusal { why: "${path} was asked for but not sent" },
+    }
+    let out: Vec<protoc_gen.Output> = []
+    for m in messages { out.push(protoc_gen.Output { path: m.output_path.clone(), content: with_header(m.source_path, m.content) }) }
+    out
+}
+
+/// `content` with a first line that doesn't change with the version of protoc or buf, as its hash of the descriptor would.
+priv fn with_header(source_path: str, content: str) -> str {
+    let end = std.text.find_byte_in(content, 0, content.len(), '\n')
+    "${protoc_gen.header(PLUGIN, source_path)}${content[end..content.len()]}"
+}

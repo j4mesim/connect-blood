@@ -1,6 +1,6 @@
 /// The constant tables behind JSON messages: [[connectrpc.json.Schema]]'s rows for every message and enum
 /// a file declares or imports, however indirectly.
-namespace connect_gen
+namespace protoc_gen_connect
 
 /// Where each message and enum landed in the tables.
 priv struct JsonTables {
@@ -115,8 +115,8 @@ priv fn emit_json_table(mut out: str, name: str, row_type: str, rows: Vec<str>) 
 }
 
 /// Writes the tables for `file`, naming them after `service`.
-priv fn emit_json_tables(mut out: str, schema: proto.gen.Schema, renamed: Renamed, file: proto.gen.FileModel, service: proto.gen.Service) -> JsonTables {
-    let prefix: str = "${screaming_snake(service.name)}_JSON"
+priv fn emit_json_tables(mut out: str, schema: proto.gen.Schema, renamed: protoc_gen.Renamed, file: proto.gen.FileModel, service: proto.gen.Service) -> JsonTables {
+    let prefix: str = "${protoc_gen.screaming_snake(service.name)}_JSON"
     let files: Vec<u64> = json_files(schema, file)
     let messages: std.Map<str, u32> = std.Map.new<str, u32>()
     let enums: std.Map<str, u32> = std.Map.new<str, u32>()
@@ -154,7 +154,7 @@ priv fn emit_json_tables(mut out: str, schema: proto.gen.Schema, renamed: Rename
         }
         for e in schema.files[fi].enums {
             enum_rows.push("connectrpc.json.Enum { name: \"${e.full_name}\", first: ${value_rows.len()}, count: ${e.values.len()} }")
-            for v in e.values { value_rows.push("connectrpc.json.EnumValue { name: \"${original_name(renamed, e.full_name, v.name)}\", number: ${v.number} }") }
+            for v in e.values { value_rows.push("connectrpc.json.EnumValue { name: \"${protoc_gen.original_name(renamed, e.full_name, v.name)}\", number: ${v.number} }") }
         }
     }
     line(mut out, "")

@@ -1,0 +1,18 @@
+/// Writes a `.connect.blood` for each file that has services.
+namespace protoc_gen_connect
+
+priv const PLUGIN: str = "protoc-gen-connect-blood"
+
+pub fn main() needs { std.sys.Stdio, std.sys.Process } fails { std.sys.IoError } {
+    protoc_gen.run(PLUGIN, { request => try generate(request) })?
+}
+
+priv fn generate(request: protoc_gen.Request) -> Vec<protoc_gen.Output> fails { protoc_gen.Refusal } {
+    let out: Vec<protoc_gen.Output> = []
+    for path in request.asked {
+        let .Some(source) = request.schema.file(path) else { continue }
+        if source.services.is_empty() { continue }
+        out.push(protoc_gen.Output { path: sidecar_path(source.path), content: sidecar(request.schema, request.renamed, source)? })
+    }
+    out
+}

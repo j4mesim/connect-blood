@@ -13,26 +13,31 @@ It works with Blood 0.0.19 and proto3 schemas.
 
 ## Set up
 
-Build the plugin that generates code:
+Build the two plugins that generate code:
 
 ```sh
 git clone https://github.com/j4mesim/connect-blood && cd connect-blood
 blood pkg fetch
-blood build connect_gen.main --release -o protoc-gen-connect-blood
+blood build protoc_gen_blood.main --release -o protoc-gen-blood
+blood build protoc_gen_connect.main --release -o protoc-gen-connect-blood
 ```
 
-Point [buf](https://buf.build/docs/cli/) at it in `buf.gen.yaml`, then run `buf generate`. `protoc --connect-blood_out=…` works too.
+Point [buf](https://buf.build/docs/cli/) at both in `buf.gen.yaml`, then run `buf generate`. `protoc --blood_out=… --connect-blood_out=…` works too.
 
 ```yaml
 version: v2
 plugins:
+  - local: /path/to/protoc-gen-blood
+    out: src/generated
+    include_imports: true
+    include_wkt: true
   - local: /path/to/protoc-gen-connect-blood
     out: src/generated
     include_imports: true
     include_wkt: true
 ```
 
-Each schema's messages go in `.pb.blood` and its services in `.connect.blood`, in the namespace `<package>.connect`. They need these in your `package.blood`:
+`protoc-gen-blood` writes each schema's messages and enums to `.pb.blood`; `protoc-gen-connect-blood` writes its services to `.connect.blood`, in the namespace `<package>.connect`. They need these in your `package.blood`:
 
 ```blood
 deps: [

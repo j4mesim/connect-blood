@@ -1,6 +1,6 @@
 /// Writes `.connect.blood`: a typed client, and a `service` to implement, for each service in a file. The names live in their
 /// own `<package>.connect` namespace, so they can't clash with messages, or with `bproto`'s gRPC sidecars.
-namespace connect_gen
+namespace protoc_gen_connect
 
 priv fn sidecar_path(source_path: str) -> str {
     let stem = if source_path.ends_with(".proto") { source_path[0..source_path.len() - 6] } else { source_path }
@@ -36,7 +36,7 @@ priv fn method(names: std.Map<str, str>, tables: JsonTables, svc: proto.gen.Serv
     let input: u32 = tables.messages.lookup_str(m.input) ?? 0
     let output: u32 = tables.messages.lookup_str(m.output) ?? 0
     ConnectMethod {
-        name: snake(m.name),
+        name: protoc_gen.snake(m.name),
         procedure: "${svc.full_name}/${m.name}",
         input: names.lookup_str(m.input) ?? m.input,
         output: names.lookup_str(m.output) ?? m.output,
@@ -91,9 +91,9 @@ priv fn locals_for(schema: proto.gen.Schema, file: proto.gen.FileModel) -> Local
         let _ = roots.insert(f.package[0..end].clone())
     }
     for svc in file.services {
-        let _ = roots.insert(ident(svc.name))
+        let _ = roots.insert(protoc_gen.ident(svc.name))
         let _ = roots.insert("${svc.name}Client")
-        let snake = snake(svc.name)
+        let snake = protoc_gen.snake(svc.name)
         let _ = roots.insert("add_${snake}_routes")
         let _ = roots.insert("serve_${snake}")
         for m in svc.methods {
@@ -131,19 +131,19 @@ priv fn locals_for(schema: proto.gen.Schema, file: proto.gen.FileModel) -> Local
 }
 
 /// Records one generated top-level name, refusing a schema whose generated names would collide.
-priv fn claim(mut seen: std.Map<str, str>, name: str, owner: str) fails { Refusal } {
+priv fn claim(mut seen: std.Map<str, str>, name: str, owner: str) fails { protoc_gen.Refusal } {
     if seen.lookup_str(name) is .Some(other) {
-        fail Refusal { why: "generated name \"${name}\" for ${owner} clashes with ${other}; rename one in the schema" }
+        fail protoc_gen.Refusal { why: "generated name \"${name}\" for ${owner} clashes with ${other}; rename one in the schema" }
     }
     seen.insert(name.clone(), owner.clone())
 }
 
 /// Refuses two generated types or functions that would get the same name.
-priv fn check_names(file: proto.gen.FileModel) fails { Refusal } {
+priv fn check_names(file: proto.gen.FileModel) fails { protoc_gen.Refusal } {
     let seen: std.Map<str, str> = std.Map.new<str, str>()
     for svc in file.services {
-        let snake = snake(svc.name)
-        claim(mut seen, ident(svc.name), "service \"${svc.full_name}\"")?
+        let snake = protoc_gen.snake(svc.name)
+        claim(mut seen, protoc_gen.ident(svc.name), "service \"${svc.full_name}\"")?
         claim(mut seen, "${svc.name}Client", "the client of service \"${svc.full_name}\"")?
         claim(mut seen, "add_${snake}_routes", "the routes of service \"${svc.full_name}\"")?
         claim(mut seen, "serve_${snake}", "the server entry of service \"${svc.full_name}\"")?
@@ -167,7 +167,7 @@ priv fn request_param(m: ConnectMethod, l: Locals) -> str {
 
 /// A method of the generated `service`, or the call to it with `call`.
 priv fn handler_signature(m: ConnectMethod, l: Locals) -> str {
-    let head: str = "fn ${ident(m.name)}(mut ${l.call}: connectrpc.ServerCall, ${request_param(m, l)}"
+    let head: str = "fn ${protoc_gen.ident(m.name)}(mut ${l.call}: connectrpc.ServerCall, ${request_param(m, l)}"
     if m.server_streaming { return "${head}, mut ${l.out}: ${m.type_prefix}Sender) fails { connectrpc.Error }" }
     "${head}) -> ${m.output} fails { connectrpc.Error }"
 }
@@ -177,8 +177,8 @@ priv fn message_names(schema: proto.gen.Schema) -> std.Map<str, str> {
     let names = std.Map.new<str, str>()
     for file in schema.files {
         for m in file.messages {
-            let name = ident(m.blood_name)
-            let full = if file.package.is_empty() { name } else { "${namespace_of(file.package)}.${name}" }
+            let name = protoc_gen.ident(m.blood_name)
+            let full = if file.package.is_empty() { name } else { "${protoc_gen.namespace_of(file.package)}.${name}" }
             names.insert_str_view(m.full_name, full)
         }
     }
@@ -186,8 +186,8 @@ priv fn message_names(schema: proto.gen.Schema) -> std.Map<str, str> {
 }
 
 priv fn emit_server(mut out: str, l: Locals, svc: proto.gen.Service, methods: [ConnectMethod]) {
-    let name: str = ident(svc.name)
-    let snake: str = snake(svc.name)
+    let name: str = protoc_gen.ident(svc.name)
+    let snake: str = protoc_gen.snake(svc.name)
     line(mut out, "/// The server side of `${svc.full_name}`: provide a layer of it, and answer its routes with")
     line(mut out, "/// [[serve_${snake}]].")
     line(mut out, "pub service ${name} {")
@@ -234,7 +234,7 @@ priv fn emit_server(mut out: str, l: Locals, svc: proto.gen.Service, methods: [C
 priv fn emit_unary_answer(mut out: str, l: Locals, snake: str, service_name: str, m: ConnectMethod) {
     line(mut out, "priv fn answer_${snake}_${m.name}(mut ${l.call}: connectrpc.ServerCall, ${l.body}: [u8]) -> std.Vec<u8> needs { ${service_name} } fails { connectrpc.Error } {")
     line(mut out, "    let ${l.request} = connectrpc.decode_request(${l.body}, { ${l.bytes}, ${l.limits} => try ${m.input}.decode(${l.bytes}, ${l.limits}) })?")
-    line(mut out, "    ${m.output}.encode(${service_name}.${ident(m.name)}(mut ${l.call}, ${l.request})?)")
+    line(mut out, "    ${m.output}.encode(${service_name}.${protoc_gen.ident(m.name)}(mut ${l.call}, ${l.request})?)")
     line(mut out, "}")
 }
 
@@ -262,10 +262,10 @@ priv fn emit_stream_answer(mut out: str, l: Locals, snake: str, service_name: st
         line(mut out, "        let ${l.decoded} = connectrpc.decode_request(${l.requests}[0], { ${l.bytes}, ${l.limits} => try ${m.input}.decode(${l.bytes}, ${l.limits}) })?")
     }
     if m.server_streaming {
-        line(mut out, "        ${service_name}.${ident(m.name)}(mut ${l.call}, ${l.decoded}, mut ${l.sender})?")
+        line(mut out, "        ${service_name}.${protoc_gen.ident(m.name)}(mut ${l.call}, ${l.decoded}, mut ${l.sender})?")
     } else {
         line(mut out, "        let ${l.messages} = ${m.messages}")
-        line(mut out, "        ${l.out}.send(${l.messages}, ${m.output}.encode(${service_name}.${ident(m.name)}(mut ${l.call}, ${l.decoded})?))?")
+        line(mut out, "        ${l.out}.send(${l.messages}, ${m.output}.encode(${service_name}.${protoc_gen.ident(m.name)}(mut ${l.call}, ${l.decoded})?))?")
     }
     line(mut out, "        .Ok(())")
     line(mut out, "    } catch { e => .Err(e) }")
@@ -286,7 +286,7 @@ priv fn emit_client(mut out: str, l: Locals, svc: proto.gen.Service, methods: [C
             emit_reply_stream(mut out, l, stream, m)
             line(mut out, "/// Close the stream when done with it, even after a failure.")
         }
-        line(mut out, "pub fn ${client}.${ident(m.name)}(")
+        line(mut out, "pub fn ${client}.${protoc_gen.ident(m.name)}(")
         line(mut out, "    ${l.client}: ${client},")
         line(mut out, "    ${request_param(m, l)},")
         line(mut out, "    ${l.options}: connectrpc.CallOptions = connectrpc.CallOptions {},")
@@ -327,14 +327,14 @@ priv fn emit_reply_stream(mut out: str, l: Locals, stream: str, m: ConnectMethod
     line(mut out, "")
 }
 
-priv fn sidecar(schema: proto.gen.Schema, renamed: Renamed, file: proto.gen.FileModel) -> str fails { Refusal } {
+priv fn sidecar(schema: proto.gen.Schema, renamed: protoc_gen.Renamed, file: proto.gen.FileModel) -> str fails { protoc_gen.Refusal } {
     check_names(file)?
     let names = message_names(schema)
     let l = locals_for(schema, file)
     let out: str = ""
-    line(mut out, header(file.path))
+    line(mut out, protoc_gen.header(PLUGIN, file.path))
     line(mut out, "")
-    let namespace_name = if file.package.is_empty() { "connect" } else { "${namespace_of(file.package)}.connect" }
+    let namespace_name = if file.package.is_empty() { "connect" } else { "${protoc_gen.namespace_of(file.package)}.connect" }
     line(mut out, "namespace ${namespace_name};")
     let tables: Option<JsonTables> = .None
     for svc in file.services {

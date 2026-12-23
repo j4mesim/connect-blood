@@ -1,5 +1,5 @@
 version: v2
 clean: true
 plugins:
-  - local: ../target/protoc-gen-connect-blood
+  - local: ../../target/protoc-gen-blood
     out: generated
