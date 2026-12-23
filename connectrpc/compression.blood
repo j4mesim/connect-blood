@@ -20,8 +20,10 @@ priv fn named_compression(name: str) -> Option<Compression> {
     .None
 }
 
-/// What to compress an answer with for a client whose `header` lists what it can read.
-priv fn accepted_compression(headers: http.ClientHeaders, header: str) -> Compression {
+/// What to compress an answer with for a client whose `header` lists what it can read. Without that header the client
+/// can read what it sent, which `asked_in` compressed.
+priv fn accepted_compression(headers: http.ClientHeaders, header: str, asked_in: Compression) -> Compression {
+    if !headers.contains(header) { return asked_in }
     for line in headers.get_all(header) {
         for item in line.split(",") {
             let end = std.text.find_byte_in(item, 0, item.len(), ';')
@@ -41,6 +43,9 @@ priv fn is_refused(parameters: str) -> bool {
     }
     false
 }
+
+/// The most bytes that `limit` bytes may take once compressed. gzip makes what it can't shrink a little longer.
+priv fn compressed_limit(limit: u64) -> u64 { limit.saturating_add(limit / 64).saturating_add(1_024) }
 
 priv fn compress(compression: Compression, data: [u8]) -> Vec<u8> {
     match compression { .Identity => data.to_vec(), .Gzip => std.compress.gzip.compress(data) }

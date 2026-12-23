@@ -62,7 +62,7 @@ priv fn serve(
         return http.Response.empty(415).with_header("Accept-Post", accepted)
     }
     let call = ServerCall { request_headers: request_headers(req) }
-    let encoding = call.request_headers.get(HEADER_ENCODING) ?? ""
+    let encoding = header_text(call.request_headers, HEADER_ENCODING)
     respond(mut call, encoding, req.body_bytes(), options, codec, { mut call, body => handler(mut call, body) })
 }
 
@@ -77,15 +77,18 @@ priv fn respond(
 ) -> http.Response needs { std.sys.Clock } {
     let result: Result<Vec<u8>, Error> = try {
         let compression = accept(mut call, encoding)?
-        if data.len() > options.max_request_bytes { fail request_too_large() }
-        let answer = if compression == .Identity { handler(mut call, data) } else {
+        let answer = if compression == .Identity {
+            if data.len() > options.max_request_bytes { fail request_too_large() }
+            handler(mut call, data)
+        } else {
             handler(mut call, read_compressed_request(compression, data, options.max_request_bytes)?)
         }
         call.check_deadline()?
         move answer
     } catch { e => .Err(e) }
+    let asked_in = named_compression(encoding) ?? .Identity
     let response = match move result {
-        .Ok(message) => match compress_worthwhile(accepted_compression(call.request_headers, "accept-encoding"), options.compress_min_bytes, message) {
+        .Ok(message) => match compress_worthwhile(accepted_compression(call.request_headers, "accept-encoding", asked_in), options.compress_min_bytes, message) {
             .Some(small) => http.Response.bytes(200, move small).with_content_type(codec.content_type()).with_header(HEADER_ENCODING, "gzip"),
             .None => http.Response.bytes(200, move message).with_content_type(codec.content_type()),
         },
@@ -103,13 +106,12 @@ priv fn request_too_large() -> Error { Error.new(.ResourceExhausted, "request me
 
 /// Checks the protocol headers and starts the deadline. Returns the messages' compression, which `encoding` names.
 priv fn accept(mut call: ServerCall, encoding: str) -> Compression needs { std.sys.Clock } fails { Error } {
-    let version = call.request_headers.get(HEADER_VERSION) ?? PROTOCOL_VERSION
-    if version != PROTOCOL_VERSION {
+    if call.request_headers.contains(HEADER_VERSION) && header_text(call.request_headers, HEADER_VERSION) != PROTOCOL_VERSION {
         fail Error.new(.InvalidArgument, "connect-protocol-version must be \"1\"")
     }
     let .Some(compression) = named_compression(encoding) else { fail unknown_compression() }
-    if call.request_headers.get(HEADER_TIMEOUT) is .Some(value) {
-        match parse_timeout(value) {
+    if call.request_headers.contains(HEADER_TIMEOUT) {
+        match parse_timeout(header_text(call.request_headers, HEADER_TIMEOUT)) {
             .Some(ms) => {
                 call.timeout_ms = .Some(ms)
                 call.deadline_ns = .Some(std.sys.Clock.now() + ms * NS_PER_MS)

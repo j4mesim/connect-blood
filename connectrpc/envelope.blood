@@ -30,6 +30,9 @@ priv fn push_answer(mut out: Vec<u8>, compression: Compression, min: u64, data: 
     }
 }
 
+/// The longest a frame may be, as it arrives, to hold a message of `limit` bytes.
+priv fn longest_frame(flags: u8, limit: u64) -> u64 { if flags & FLAG_COMPRESSED == 0 { limit } else { compressed_limit(limit) } }
+
 /// How a message whose frame has `flags` is compressed, in a stream that named `compression`.
 priv fn message_compression(flags: u8, compression: Compression) -> Compression fails { Error } {
     if flags == 0 { return .Identity }

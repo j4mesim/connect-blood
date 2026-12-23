@@ -87,6 +87,15 @@ test "a GET may be compressed both ways" {
         let message = std.enc.base64_str(zipped([0x08, 3]), .UrlNoPad)
         let query = "encoding=proto&base64=1&compression=gzip&message=${message}"
         assert get(query).body.as_bytes() == [0x08, 3]
+        // Without `accept-encoding`, a client reads what it sent, which only the URL names.
+        let long = long_text(LONG)
+        for (encoding, want) in [("gzip", Option.Some("gzip")), ("", Option.None)] {
+            let call = ServerCall { request_headers: http.ClientHeaders.new() }
+            let data = if encoding == "gzip" { zipped(long) } else { long.clone() }
+            let res = respond(mut call, encoding, data, ServerOptions {}, .Proto, { _call, body => .Ok(body.to_vec()) })
+            assert res.status == 200
+            assert res.header("content-encoding") == want
+        }
         // What the headers say about a body doesn't count: there is none.
         assert get("encoding=proto&message=%08%03", "content-encoding: gzip\r\n").body.as_bytes() == [0x08, 3]
         assert json_code(get_short(query)) == .Some(.ResourceExhausted)
@@ -130,7 +139,7 @@ test "a client sends a GET when it may" {
     assert req.headers.get("accept-encoding") == .Some("gzip")
     assert req.headers.get("connect-timeout-ms") == .Some("250")
     assert req.timeout.total_ms == 250
-    assert req.max_response_bytes == 9
+    assert req.max_response_bytes == compressed_limit(9)
     options.codec = .Json
     assert sent_for(.Never, [0x08, 3], options)?.url == "https://a.test/t.Pets/Get?connect=v1&encoding=json&message=%7B%22petId%22%3A3%7D"
     options.compression = .Gzip

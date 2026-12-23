@@ -148,8 +148,8 @@ priv fn stream_compression(status: u16, headers: http.ClientHeaders, codec: Code
         let code: Code = if known { .Internal } else { .Unknown }
         fail Error.new(code, "unexpected response content type \"${content_type}\"")
     }
-    if named_compression(headers.get(HEADER_ENCODING) ?? "") != .Some(.Identity) { fail unrequested_compression(headers, HEADER_ENCODING) }
-    let .Some(compression) = named_compression(headers.get(HEADER_STREAM_ENCODING) ?? "") else { fail unrequested_compression(headers, HEADER_STREAM_ENCODING) }
+    if named_compression(header_text(headers, HEADER_ENCODING)) != .Some(.Identity) { fail unrequested_compression(headers, HEADER_ENCODING) }
+    let .Some(compression) = named_compression(header_text(headers, HEADER_STREAM_ENCODING)) else { fail unrequested_compression(headers, HEADER_STREAM_ENCODING) }
     compression
 }
 
@@ -158,7 +158,7 @@ priv fn read_frame(mut s: ReplyStream, messages: Messages) -> Option<Vec<u8>> ne
     loop {
         if frame_header(s.unread) is .Some(frame) {
             let ends = frame.flags & FLAG_END != 0
-            if !ends && frame.len > s.message_limit {
+            if !ends && frame.len > longest_frame(frame.flags, s.message_limit) {
                 fail Error.new(.ResourceExhausted, "response message is larger than the client allows")
             }
             let end = FRAME_HEADER + frame.len
