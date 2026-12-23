@@ -2,15 +2,15 @@
 namespace protoc_gen
 
 /// What protoc would send for `sources`, given as (path, text), when asked for `asked`.
-pub fn request_for(sources: [(str, str)], asked: [str]) -> plugin.CodeGeneratorRequest {
+pub fn request_for(sources: [(str, str)], asked: [str]) -> protoc_gen.plugin.CodeGeneratorRequest {
     let files: Vec<proto.gen.SourceFile> = []
     for (path, source) in sources { files.push(proto.gen.SourceFile { path: path.clone(), source: source.clone() }) }
     let built = proto.gen.build_schema(files)
-    if !built.diagnostics.is_empty() { dbg(proto.gen.render_diagnostics(built.diagnostics)) }
-    let .Some(schema) = built.schema else { return plugin.CodeGeneratorRequest {} }
+    assert built.diagnostics.is_empty()
+    let .Some(schema) = built.schema else { return protoc_gen.plugin.CodeGeneratorRequest {} }
     let bytes = proto.gen.encode_descriptor_set(schema, proto.gen.EmitProtoOptions {})
-    match (try plugin.FileDescriptorSet.decode(bytes, LIMITS)) {
-        .Ok(set) => plugin.CodeGeneratorRequest { file_to_generate: asked.to_vec(), proto_file: set.file.clone() },
-        .Err(_) => plugin.CodeGeneratorRequest {},
+    match (try protoc_gen.plugin.FileDescriptorSet.decode(bytes, LIMITS)) {
+        .Ok(set) => protoc_gen.plugin.CodeGeneratorRequest { file_to_generate: asked.to_vec(), proto_file: set.file.clone() },
+        .Err(_) => protoc_gen.plugin.CodeGeneratorRequest {},
     }
 }

@@ -19,7 +19,7 @@ service Quiet {}
 priv const OTHER: str = "syntax = \"proto3\";\npackage other;\nmessage Resp { uint64 n = 1; }\n"
 
 /// The content of the generated file `name`, or why there is none.
-priv fn written(move request: plugin.CodeGeneratorRequest, name: str) -> str {
+priv fn written(move request: protoc_gen.plugin.CodeGeneratorRequest, name: str) -> str {
     match (try protoc_gen.read_request(move request)) {
         .Ok(request) => match (try generate(request)) {
             .Ok(files) => {
@@ -65,7 +65,7 @@ test "only a method that the schema says is safe, and that takes and answers one
         for s in 0..request.proto_file[f].service.len() {
             for m in 0..request.proto_file[f].service[s].method.len() {
                 let level: i32 = match request.proto_file[f].service[s].method[m].name { "Match" => 2, _ => 1 }
-                request.proto_file[f].service[s].method[m].options = .Some(plugin.MethodOptions { idempotency_level: level })
+                request.proto_file[f].service[s].method[m].options = .Some(protoc_gen.plugin.MethodOptions { idempotency_level: level })
             }
         }
     }
