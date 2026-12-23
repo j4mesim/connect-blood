@@ -135,7 +135,9 @@ test "a client sends a GET when it may" {
     assert sent_for(.Never, [0x08, 3], options)?.url == "https://a.test/t.Pets/Get?connect=v1&encoding=json&message=%7B%22petId%22%3A3%7D"
     options.compression = .Gzip
     let zipped_url = "https://a.test/t.Pets/Get?connect=v1&base64=1&compression=gzip&encoding=json&message=${std.enc.base64_str(zipped(b"{\"petId\":3}"), .UrlNoPad)}"
-    assert sent_for(.Never, [0x08, 3], options)?.url == zipped_url
+    let zipped_req = sent_for(.Never, [0x08, 3], options)?
+    assert zipped_req.url == zipped_url
+    assert !zipped_req.headers.contains("content-encoding")
 }
 
 test "a client sends a POST when the URL would be too long, or nobody said GET is safe" {

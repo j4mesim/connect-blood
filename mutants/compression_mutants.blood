@@ -23,7 +23,7 @@ priv const COMPRESSION_MUTANTS: [Mutant; 29] = [
     Mutant { bug: "lets a compressed request stream fill the memory", file: "server_stream", from: "if data.len() > left {", to: "if false {" },
     Mutant { bug: "limits a compressed request message to the whole stream", file: "server_stream", from: "FRAME_HEADER + frame.len], options.max_request_bytes)?", to: "FRAME_HEADER + frame.len], options.max_stream_bytes)?" },
     Mutant { bug: "doesn't ask for compression", file: "client", from: "    req.headers.set(\"accept-encoding\", READABLE)?\n", to: "" },
-    Mutant { bug: "doesn't say that a request is compressed", file: "client", from: "if options.compression != .Identity { req.headers.set", to: "if false { req.headers.set" },
+    Mutant { bug: "doesn't say that a request is compressed", file: "client", from: "if req.method == .Post && options.compression != .Identity { req.headers.set", to: "if false { req.headers.set" },
     Mutant { bug: "reads a compressed error as it is", file: "client", from: "Error.from_json(body, code)", to: "Error.from_json(res.body, code)" },
     Mutant { bug: "doesn't ask for compressed messages", file: "client_stream", from: "    req.headers.set(\"connect-accept-encoding\", READABLE)?\n", to: "" },
     Mutant { bug: "lets a proxy compress a stream", file: "client_stream", from: "    req.headers.set(\"accept-encoding\", \"identity\")?\n", to: "" },
