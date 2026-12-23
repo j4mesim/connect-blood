@@ -12,8 +12,23 @@ priv fn line(mut out: str, text: str) {
     out.push("\n")
 }
 
+/// What the names of a method's own types start with.
+priv fn type_prefix(svc: proto.gen.Service, m: proto.gen.Method) -> str {
+    "${svc.name}${std.text.ascii_upper_str(m.name[0..1].clone())}${m.name[1..m.name.len()]}"
+}
+
 /// The names one method's code needs. `messages` is what converts its messages to JSON.
-priv struct ConnectMethod { name: str, procedure: str, input: str, output: str, messages: str }
+priv struct ConnectMethod {
+    name: str,
+    procedure: str,
+    input: str,
+    output: str,
+    messages: str,
+    client_streaming: bool,
+    server_streaming: bool,
+    /// What the names of the method's own types start with.
+    type_prefix: str,
+}
 
 priv fn method(names: std.Map<str, str>, tables: JsonTables, svc: proto.gen.Service, m: proto.gen.Method) -> ConnectMethod {
     let t: str = tables.prefix
@@ -26,7 +41,135 @@ priv fn method(names: std.Map<str, str>, tables: JsonTables, svc: proto.gen.Serv
         input: names.lookup_str(m.input) ?? m.input,
         output: names.lookup_str(m.output) ?? m.output,
         messages: "connectrpc.Messages { schema: connectrpc.json.Schema { ${rows} }, input: ${input}, output: ${output} }",
+        client_streaming: m.client_streaming,
+        server_streaming: m.server_streaming,
+        type_prefix: type_prefix(svc, m),
     }
+}
+
+/// The variable and parameter names generated code gives itself. They avoid every package root and
+/// generated type name the file can mention, so a package like `message` isn't shadowed by a local `message`.
+priv struct Locals {
+    call: str,
+    body: str,
+    request: str,
+    requests: str,
+    out: str,
+    sender: str,
+    message: str,
+    messages: str,
+    result: str,
+    decoded: str,
+    encoded: str,
+    stream: str,
+    client: str,
+    options: str,
+    reply: str,
+    req: str,
+    route: str,
+    replies: str,
+    b: str,
+    first_id: str,
+    bytes: str,
+    limits: str,
+}
+
+/// `want`, with underscores appended until it isn't one of `roots`.
+priv fn fresh(roots: Set<str>, want: str) -> str {
+    let name = want.clone()
+    while roots.contains_str(name.clone()) { name.push("_") }
+    name
+}
+
+/// The names a file's generated code must not shadow, and locals chosen to avoid them.
+priv fn locals_for(schema: proto.gen.Schema, file: proto.gen.FileModel) -> Locals {
+    let roots: Set<str> = Set.new<str>()
+    for fixed in ["connectrpc", "std", "http"] { let _ = roots.insert(fixed.clone()) }
+    for f in schema.files {
+        if f.package.is_empty() { continue }
+        let end = std.text.find_byte_in(f.package, 0, f.package.len(), '.')
+        let _ = roots.insert(f.package[0..end].clone())
+    }
+    for svc in file.services {
+        let _ = roots.insert(ident(svc.name))
+        let _ = roots.insert("${svc.name}Client")
+        let snake = snake(svc.name)
+        let _ = roots.insert("add_${snake}_routes")
+        let _ = roots.insert("serve_${snake}")
+        for m in svc.methods {
+            if m.server_streaming {
+                let prefix = type_prefix(svc, m)
+                let _ = roots.insert("${prefix}Sender")
+                let _ = roots.insert("${prefix}Stream")
+            }
+        }
+    }
+    Locals {
+        call: fresh(roots, "call"),
+        body: fresh(roots, "body"),
+        request: fresh(roots, "request"),
+        requests: fresh(roots, "requests"),
+        out: fresh(roots, "out"),
+        sender: fresh(roots, "sender"),
+        message: fresh(roots, "message"),
+        messages: fresh(roots, "messages"),
+        result: fresh(roots, "result"),
+        decoded: fresh(roots, "decoded"),
+        encoded: fresh(roots, "encoded"),
+        stream: fresh(roots, "stream"),
+        client: fresh(roots, "client"),
+        options: fresh(roots, "options"),
+        reply: fresh(roots, "reply"),
+        req: fresh(roots, "req"),
+        route: fresh(roots, "route"),
+        replies: fresh(roots, "replies"),
+        b: fresh(roots, "b"),
+        first_id: fresh(roots, "first_id"),
+        bytes: fresh(roots, "bytes"),
+        limits: fresh(roots, "limits"),
+    }
+}
+
+/// Records one generated top-level name, refusing a schema whose generated names would collide.
+priv fn claim(mut seen: std.Map<str, str>, name: str, owner: str) fails { Refusal } {
+    if seen.lookup_str(name) is .Some(other) {
+        fail Refusal { why: "generated name \"${name}\" for ${owner} clashes with ${other}; rename one in the schema" }
+    }
+    seen.insert(name.clone(), owner.clone())
+}
+
+/// Refuses two generated types or functions that would get the same name.
+priv fn check_names(file: proto.gen.FileModel) fails { Refusal } {
+    let seen: std.Map<str, str> = std.Map.new<str, str>()
+    for svc in file.services {
+        let snake = snake(svc.name)
+        claim(mut seen, ident(svc.name), "service \"${svc.full_name}\"")?
+        claim(mut seen, "${svc.name}Client", "the client of service \"${svc.full_name}\"")?
+        claim(mut seen, "add_${snake}_routes", "the routes of service \"${svc.full_name}\"")?
+        claim(mut seen, "serve_${snake}", "the server entry of service \"${svc.full_name}\"")?
+        for m in svc.methods {
+            claim(mut seen, "answer_${snake}_${m.name}", "the handler of method \"${m.name}\" in service \"${svc.full_name}\"")?
+            if m.server_streaming {
+                let prefix = type_prefix(svc, m)
+                claim(mut seen, "${prefix}Sender", "the sender of method \"${m.name}\" in service \"${svc.full_name}\"")?
+                claim(mut seen, "${prefix}Stream", "the stream of method \"${m.name}\" in service \"${svc.full_name}\"")?
+            }
+        }
+    }
+}
+
+priv fn is_unary(m: ConnectMethod) -> bool { !m.client_streaming && !m.server_streaming }
+
+/// What a handler or a caller passes: one message, or all of them.
+priv fn request_param(m: ConnectMethod, l: Locals) -> str {
+    if m.client_streaming { "${l.requests}: [${m.input}]" } else { "${l.request}: ${m.input}" }
+}
+
+/// A method of the generated `service`, or the call to it with `call`.
+priv fn handler_signature(m: ConnectMethod, l: Locals) -> str {
+    let head: str = "fn ${ident(m.name)}(mut ${l.call}: connectrpc.ServerCall, ${request_param(m, l)}"
+    if m.server_streaming { return "${head}, mut ${l.out}: ${m.type_prefix}Sender) fails { connectrpc.Error }" }
+    "${head}) -> ${m.output} fails { connectrpc.Error }"
 }
 
 /// Every message's full Blood name, by its name in the schema.
@@ -42,88 +185,152 @@ priv fn message_names(schema: proto.gen.Schema) -> std.Map<str, str> {
     names
 }
 
-priv fn is_unary(m: proto.gen.Method) -> bool { !m.client_streaming && !m.server_streaming }
-
-priv fn has_unary(svc: proto.gen.Service) -> bool {
-    for m in svc.methods { if is_unary(m) { return true } }
-    false
-}
-
-/// Says which methods have no code, so that a missing one isn't a mystery.
-priv fn emit_skipped(mut out: str, svc: proto.gen.Service) {
-    let skipped = false
-    for m in svc.methods {
-        if is_unary(m) { continue }
-        line(mut out, "// Not generated: `${m.name}` streams, which connectrpc doesn't support yet.")
-        skipped = true
-    }
-    if skipped { line(mut out, "") }
-}
-
-priv fn emit_server(mut out: str, svc: proto.gen.Service, methods: [ConnectMethod]) {
+priv fn emit_server(mut out: str, l: Locals, svc: proto.gen.Service, methods: [ConnectMethod]) {
     let name: str = ident(svc.name)
     let snake: str = snake(svc.name)
     line(mut out, "/// The server side of `${svc.full_name}`: provide a layer of it, and answer its routes with")
     line(mut out, "/// [[serve_${snake}]].")
     line(mut out, "pub service ${name} {")
     for m in methods {
-        line(mut out, "    fn ${ident(m.name)}(mut call: connectrpc.ServerCall, request: ${m.input}) -> ${m.output} fails { connectrpc.Error }")
+        line(mut out, "    ${handler_signature(m, l)}")
     }
     line(mut out, "}")
     line(mut out, "")
     line(mut out, "/// Adds `${svc.full_name}`'s routes, numbered from `first_id`, and returns the next free id.")
-    line(mut out, "pub fn add_${snake}_routes(mut b: http.RouterBuilder, first_id: u32) -> u32 fails { http.RouteConflict } {")
+    line(mut out, "pub fn add_${snake}_routes(mut ${l.b}: http.RouterBuilder, ${l.first_id}: u32) -> u32 fails { http.RouteConflict } {")
     for i in 0..methods.len() {
-        line(mut out, "    b.add(.Post, \"/${methods[i].procedure}\", first_id + ${i})?")
+        line(mut out, "    ${l.b}.add(.Post, \"/${methods[i].procedure}\", ${l.first_id} + ${i})?")
     }
-    line(mut out, "    first_id + ${methods.len()}")
+    line(mut out, "    ${l.first_id} + ${methods.len()}")
     line(mut out, "}")
     line(mut out, "")
     line(mut out, "/// Answers a request the router matched to one of [[add_${snake}_routes]]'s routes, under any prefix.")
     line(mut out, "/// `None` means it matched something else, or nothing.")
     line(mut out, "pub fn serve_${snake}(")
-    line(mut out, "    req: http.Request,")
-    line(mut out, "    options: connectrpc.ServerOptions = connectrpc.ServerOptions {},")
+    line(mut out, "    ${l.req}: http.Request,")
+    line(mut out, "    ${l.options}: connectrpc.ServerOptions = connectrpc.ServerOptions {},")
     line(mut out, ") -> std.Option<http.Response> needs { ${name}, std.sys.Clock } {")
-    line(mut out, "    let .Some(route) = req.route_pattern() else { return .None }")
+    line(mut out, "    let .Some(${l.route}) = ${l.req}.route_pattern() else { return .None }")
     for m in methods {
-        line(mut out, "    if route.ends_with(\"/${m.procedure}\") {")
-        line(mut out, "        let messages = ${m.messages}")
-        line(mut out, "        return .Some(connectrpc.serve_method(req, options, messages, { call, body => try answer_${snake}_${m.name}(mut call, body) }))")
+        line(mut out, "    if ${l.route}.ends_with(\"/${m.procedure}\") {")
+        line(mut out, "        let ${l.messages} = ${m.messages}")
+        let answer: str = "answer_${snake}_${m.name}"
+        if is_unary(m) {
+            line(mut out, "        return .Some(connectrpc.serve_method(${l.req}, ${l.options}, ${l.messages}, { ${l.call}, ${l.body} => try ${answer}(mut ${l.call}, ${l.body}) }))")
+        } else {
+            let requests: str = if m.client_streaming { ".Many" } else { ".One" }
+            line(mut out, "        return .Some(connectrpc.serve_stream(${l.req}, ${l.options}, ${l.messages}, ${requests}, { mut ${l.call}, ${l.requests}, move ${l.out} => ${answer}(mut ${l.call}, ${l.requests}, move ${l.out}) }))")
+        }
         line(mut out, "    }")
     }
     line(mut out, "    .None")
     line(mut out, "}")
     for m in methods {
         line(mut out, "")
-        line(mut out, "priv fn answer_${snake}_${m.name}(mut call: connectrpc.ServerCall, body: [u8]) -> std.Vec<u8> needs { ${name} } fails { connectrpc.Error } {")
-        line(mut out, "    let request = connectrpc.decode_request(body, { bytes, limits => try ${m.input}.decode(bytes, limits) })?")
-        line(mut out, "    ${m.output}.encode(${name}.${ident(m.name)}(mut call, request)?)")
-        line(mut out, "}")
+        if is_unary(m) { emit_unary_answer(mut out, l, snake, name, m) } else { emit_stream_answer(mut out, l, snake, name, m) }
     }
 }
 
-priv fn emit_client(mut out: str, svc: proto.gen.Service, methods: [ConnectMethod]) {
+priv fn emit_unary_answer(mut out: str, l: Locals, snake: str, service_name: str, m: ConnectMethod) {
+    line(mut out, "priv fn answer_${snake}_${m.name}(mut ${l.call}: connectrpc.ServerCall, ${l.body}: [u8]) -> std.Vec<u8> needs { ${service_name} } fails { connectrpc.Error } {")
+    line(mut out, "    let ${l.request} = connectrpc.decode_request(${l.body}, { ${l.bytes}, ${l.limits} => try ${m.input}.decode(${l.bytes}, ${l.limits}) })?")
+    line(mut out, "    ${m.output}.encode(${service_name}.${ident(m.name)}(mut ${l.call}, ${l.request})?)")
+    line(mut out, "}")
+}
+
+priv fn emit_stream_answer(mut out: str, l: Locals, snake: str, service_name: str, m: ConnectMethod) {
+    let sender: str = "${m.type_prefix}Sender"
+    if m.server_streaming {
+        line(mut out, "/// Where `${m.procedure}` sends its answers.")
+        line(mut out, "pub struct ${sender} { priv out: connectrpc.Sender }")
+        line(mut out, "")
+        line(mut out, "pub fn ${sender}.send(mut ${l.sender}: ${sender}, ${l.message}: ${m.output}) fails { connectrpc.Error } {")
+        line(mut out, "    let ${l.messages} = ${m.messages}")
+        line(mut out, "    ${l.sender}.out.send(${l.messages}, ${m.output}.encode(${l.message}))?")
+        line(mut out, "}")
+        line(mut out, "")
+    }
+    line(mut out, "priv fn answer_${snake}_${m.name}(mut ${l.call}: connectrpc.ServerCall, ${l.requests}: [std.Vec<u8>], move ${l.out}: connectrpc.Sender) -> (connectrpc.Sender, std.Result<(), connectrpc.Error>) needs { ${service_name} } {")
+    if m.server_streaming { line(mut out, "    let ${l.sender} = ${sender} { out: ${l.out} }") }
+    line(mut out, "    let ${l.result}: std.Result<(), connectrpc.Error> = try {")
+    if m.client_streaming {
+        line(mut out, "        let ${l.decoded}: std.Vec<${m.input}> = []")
+        line(mut out, "        for ${l.request} in ${l.requests} {")
+        line(mut out, "            ${l.decoded}.push(connectrpc.decode_request(${l.request}, { ${l.bytes}, ${l.limits} => try ${m.input}.decode(${l.bytes}, ${l.limits}) })?)")
+        line(mut out, "        }")
+    } else {
+        line(mut out, "        let ${l.decoded} = connectrpc.decode_request(${l.requests}[0], { ${l.bytes}, ${l.limits} => try ${m.input}.decode(${l.bytes}, ${l.limits}) })?")
+    }
+    if m.server_streaming {
+        line(mut out, "        ${service_name}.${ident(m.name)}(mut ${l.call}, ${l.decoded}, mut ${l.sender})?")
+    } else {
+        line(mut out, "        let ${l.messages} = ${m.messages}")
+        line(mut out, "        ${l.out}.send(${l.messages}, ${m.output}.encode(${service_name}.${ident(m.name)}(mut ${l.call}, ${l.decoded})?))?")
+    }
+    line(mut out, "        .Ok(())")
+    line(mut out, "    } catch { e => .Err(e) }")
+    if m.server_streaming { line(mut out, "    let ${sender} { out: ${l.out} } = move ${l.sender}") }
+    line(mut out, "    (move ${l.out}, ${l.result})")
+    line(mut out, "}")
+}
+
+priv fn emit_client(mut out: str, l: Locals, svc: proto.gen.Service, methods: [ConnectMethod]) {
     let client: str = "${svc.name}Client"
     line(mut out, "")
     line(mut out, "/// Calls `${svc.full_name}` at `base_url`, such as `https://api.example.com`.")
     line(mut out, "pub struct ${client} { pub base_url: str }")
     for m in methods {
+        let stream: str = "${m.type_prefix}Stream"
         line(mut out, "")
+        if m.server_streaming {
+            emit_reply_stream(mut out, l, stream, m)
+            line(mut out, "/// Close the stream when done with it, even after a failure.")
+        }
         line(mut out, "pub fn ${client}.${ident(m.name)}(")
-        line(mut out, "    client: ${client},")
-        line(mut out, "    request: ${m.input},")
-        line(mut out, "    options: connectrpc.CallOptions = connectrpc.CallOptions {},")
-        line(mut out, ") -> connectrpc.Reply<${m.output}> needs { http.Client } fails { connectrpc.CallFailure } {")
-        line(mut out, "    let messages = ${m.messages}")
-        line(mut out, "    let reply = connectrpc.call_method(client.base_url, \"${m.procedure}\", messages, ${m.input}.encode(request), options)?")
-        line(mut out, "    connectrpc.decode_reply(move reply, { bytes, limits => try ${m.output}.decode(bytes, limits) })?")
+        line(mut out, "    ${l.client}: ${client},")
+        line(mut out, "    ${request_param(m, l)},")
+        line(mut out, "    ${l.options}: connectrpc.CallOptions = connectrpc.CallOptions {},")
+        let result: str = if m.server_streaming { stream } else { "connectrpc.Reply<${m.output}>" }
+        line(mut out, ") -> ${result} needs { http.Client } fails { connectrpc.CallFailure } {")
+        line(mut out, "    let ${l.messages} = ${m.messages}")
+        let encoded: str = if m.client_streaming { l.encoded } else if m.server_streaming { "[${m.input}.encode(${l.request})]" } else { "${m.input}.encode(${l.request})" }
+        if m.client_streaming {
+            line(mut out, "    let ${l.encoded}: std.Vec<std.Vec<u8>> = []")
+            line(mut out, "    for ${l.request} in ${l.requests} { ${l.encoded}.push(${m.input}.encode(${l.request})) }")
+        }
+        let arguments: str = "${l.client}.base_url, \"${m.procedure}\", ${l.messages}, ${encoded}, ${l.options}"
+        if m.server_streaming {
+            line(mut out, "    ${stream} { replies: connectrpc.open_stream(${arguments})? }")
+        } else {
+            let function: str = if m.client_streaming { "call_client_stream" } else { "call_method" }
+            line(mut out, "    let ${l.reply} = connectrpc.${function}(${arguments})?")
+            line(mut out, "    connectrpc.decode_reply(move ${l.reply}, { ${l.bytes}, ${l.limits} => try ${m.output}.decode(${l.bytes}, ${l.limits}) })?")
+        }
         line(mut out, "}")
     }
 }
 
-priv fn sidecar(schema: proto.gen.Schema, renamed: Renamed, file: proto.gen.FileModel) -> str {
+priv fn emit_reply_stream(mut out: str, l: Locals, stream: str, m: ConnectMethod) {
+    line(mut out, "/// The answers of `${m.procedure}`, as they arrive. `replies` has the headers and trailers.")
+    line(mut out, "pub struct ${stream} { pub replies: connectrpc.ReplyStream }")
+    line(mut out, "")
+    line(mut out, "/// The next message, or `None` once the stream has ended without an error.")
+    line(mut out, "pub fn ${stream}.next(mut ${l.stream}: ${stream}) -> std.Option<${m.output}> needs { http.Client } fails { connectrpc.CallFailure } {")
+    line(mut out, "    let ${l.messages} = ${m.messages}")
+    line(mut out, "    connectrpc.next_reply(mut ${l.stream}.replies, ${l.messages}, { ${l.bytes}, ${l.limits} => try ${m.output}.decode(${l.bytes}, ${l.limits}) })?")
+    line(mut out, "}")
+    line(mut out, "")
+    line(mut out, "pub fn ${stream}.close(move ${l.stream}: ${stream}) needs { http.Client } {")
+    line(mut out, "    let ${stream} { replies: ${l.replies} } = move ${l.stream}")
+    line(mut out, "    ${l.replies}.close()")
+    line(mut out, "}")
+    line(mut out, "")
+}
+
+priv fn sidecar(schema: proto.gen.Schema, renamed: Renamed, file: proto.gen.FileModel) -> str fails { Refusal } {
+    check_names(file)?
     let names = message_names(schema)
+    let l = locals_for(schema, file)
     let out: str = ""
     line(mut out, header(file.path))
     line(mut out, "")
@@ -131,20 +338,18 @@ priv fn sidecar(schema: proto.gen.Schema, renamed: Renamed, file: proto.gen.File
     line(mut out, "namespace ${namespace_name};")
     let tables: Option<JsonTables> = .None
     for svc in file.services {
-        if tables is .None && has_unary(svc) { tables = .Some(emit_json_tables(mut out, schema, renamed, file, svc)) }
+        if tables is .None && !svc.methods.is_empty() { tables = .Some(emit_json_tables(mut out, schema, renamed, file, svc)) }
         let methods: Vec<ConnectMethod> = []
         for m in svc.methods {
-            if !is_unary(m) { continue }
             if tables is .Some(t) { methods.push(method(names, t, svc, m)) }
         }
         line(mut out, "")
-        emit_skipped(mut out, svc)
         if methods.is_empty() {
             line(mut out, "// `${svc.full_name}` has no methods to generate.")
             continue
         }
-        emit_server(mut out, svc, methods)
-        emit_client(mut out, svc, methods)
+        emit_server(mut out, l, svc, methods)
+        emit_client(mut out, l, svc, methods)
     }
     out
 }

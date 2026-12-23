@@ -1,0 +1,11 @@
+syntax = "proto3";
+
+package message.v1;
+
+message Ping {
+  string text = 1;
+}
+
+service Pinger {
+  rpc Watch(Ping) returns (stream Ping);
+}

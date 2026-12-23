@@ -6,6 +6,8 @@ pub const CONTENT_TYPE_PROTO: str = "application/proto"
 
 priv const CONTENT_TYPE_JSON: str = "application/json"
 priv const PROTO_AND_JSON: str = "application/proto, application/json"
+priv const STREAM_TYPE_PREFIX: str = "application/connect+"
+priv const STREAM_PROTO_AND_JSON: str = "application/connect+proto, application/connect+json"
 
 /// How messages are encoded.
 @derive(Copy, Eq, Show)
@@ -21,9 +23,16 @@ pub fn Codec.content_type(codec: Codec) -> str {
     match codec { .Proto => CONTENT_TYPE_PROTO, .Json => CONTENT_TYPE_JSON }
 }
 
+/// The `content-type` of a stream of messages in `codec`.
+priv fn stream_type(codec: Codec) -> str {
+    match codec { .Proto => "application/connect+proto", .Json => "application/connect+json" }
+}
+
 priv const PROTOCOL_VERSION: str = "1"
 priv const HEADER_VERSION: str = "connect-protocol-version"
 priv const HEADER_TIMEOUT: str = "connect-timeout-ms"
+priv const HEADER_ENCODING: str = "content-encoding"
+priv const HEADER_STREAM_ENCODING: str = "connect-content-encoding"
 priv const TRAILER_PREFIX: str = "trailer-"
 priv const MAX_TIMEOUT_DIGITS: u64 = 10
 priv const MAX_TIMEOUT_MS: u64 = 9_999_999_999
@@ -35,9 +44,10 @@ priv fn is_media_type(content_type: str, media_type: str) -> bool {
     content_type[0..end].trim().eq_ignore_ascii_case(media_type)
 }
 
-/// Whether `content_type` is `codec`'s. JSON may name its charset, but it's always UTF-8.
-priv fn is_codec(content_type: str, codec: Codec) -> bool {
-    if !is_media_type(content_type, codec.content_type()) { return false }
+/// Whether `content_type` is `wanted`, `codec`'s type for a message or a stream. JSON may name its charset, but it's
+/// always UTF-8.
+priv fn is_codec(content_type: str, wanted: str, codec: Codec) -> bool {
+    if !is_media_type(content_type, wanted) { return false }
     if codec == .Proto { return true }
     for parameter in content_type.split(";") {
         let equals = std.text.find_byte_in(parameter, 0, parameter.len(), '=')

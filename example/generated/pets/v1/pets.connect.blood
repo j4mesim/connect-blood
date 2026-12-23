@@ -41,20 +41,20 @@ priv const PETS_JSON_VALUES: [connectrpc.json.EnumValue; 4] = [
     connectrpc.json.EnumValue { name: "COAT_FLUFFY", number: 1 },
 ]
 
-// Not generated: `WatchPets` streams, which connectrpc doesn't support yet.
-
 /// The server side of `pets.v1.Pets`: provide a layer of it, and answer its routes with
 /// [[serve_pets]].
 pub service Pets {
     fn get_pet(mut call: connectrpc.ServerCall, request: pets.v1.GetPetRequest) -> pets.v1.Pet fails { connectrpc.Error }
     fn r#match(mut call: connectrpc.ServerCall, request: pets.v1.MatchRequest) -> pets.v1.GetPetRequest fails { connectrpc.Error }
+    fn watch_pets(mut call: connectrpc.ServerCall, request: pets.v1.GetPetRequest, mut out: PetsWatchPetsSender) fails { connectrpc.Error }
 }
 
 /// Adds `pets.v1.Pets`'s routes, numbered from `first_id`, and returns the next free id.
 pub fn add_pets_routes(mut b: http.RouterBuilder, first_id: u32) -> u32 fails { http.RouteConflict } {
     b.add(.Post, "/pets.v1.Pets/GetPet", first_id + 0)?
     b.add(.Post, "/pets.v1.Pets/Match", first_id + 1)?
-    first_id + 2
+    b.add(.Post, "/pets.v1.Pets/WatchPets", first_id + 2)?
+    first_id + 3
 }
 
 /// Answers a request the router matched to one of [[add_pets_routes]]'s routes, under any prefix.
@@ -72,6 +72,10 @@ pub fn serve_pets(
         let messages = connectrpc.Messages { schema: connectrpc.json.Schema { messages: PETS_JSON_MESSAGES, fields: PETS_JSON_FIELDS, enums: PETS_JSON_ENUMS, values: PETS_JSON_VALUES }, input: 3, output: 2 }
         return .Some(connectrpc.serve_method(req, options, messages, { call, body => try answer_pets_match(mut call, body) }))
     }
+    if route.ends_with("/pets.v1.Pets/WatchPets") {
+        let messages = connectrpc.Messages { schema: connectrpc.json.Schema { messages: PETS_JSON_MESSAGES, fields: PETS_JSON_FIELDS, enums: PETS_JSON_ENUMS, values: PETS_JSON_VALUES }, input: 2, output: 4 }
+        return .Some(connectrpc.serve_stream(req, options, messages, .One, { mut call, requests, move out => answer_pets_watch_pets(mut call, requests, move out) }))
+    }
     .None
 }
 
@@ -83,6 +87,25 @@ priv fn answer_pets_get_pet(mut call: connectrpc.ServerCall, body: [u8]) -> std.
 priv fn answer_pets_match(mut call: connectrpc.ServerCall, body: [u8]) -> std.Vec<u8> needs { Pets } fails { connectrpc.Error } {
     let request = connectrpc.decode_request(body, { bytes, limits => try pets.v1.MatchRequest.decode(bytes, limits) })?
     pets.v1.GetPetRequest.encode(Pets.r#match(mut call, request)?)
+}
+
+/// Where `pets.v1.Pets/WatchPets` sends its answers.
+pub struct PetsWatchPetsSender { priv out: connectrpc.Sender }
+
+pub fn PetsWatchPetsSender.send(mut sender: PetsWatchPetsSender, message: pets.v1.Pet) fails { connectrpc.Error } {
+    let messages = connectrpc.Messages { schema: connectrpc.json.Schema { messages: PETS_JSON_MESSAGES, fields: PETS_JSON_FIELDS, enums: PETS_JSON_ENUMS, values: PETS_JSON_VALUES }, input: 2, output: 4 }
+    sender.out.send(messages, pets.v1.Pet.encode(message))?
+}
+
+priv fn answer_pets_watch_pets(mut call: connectrpc.ServerCall, requests: [std.Vec<u8>], move out: connectrpc.Sender) -> (connectrpc.Sender, std.Result<(), connectrpc.Error>) needs { Pets } {
+    let sender = PetsWatchPetsSender { out: out }
+    let result: std.Result<(), connectrpc.Error> = try {
+        let decoded = connectrpc.decode_request(requests[0], { bytes, limits => try pets.v1.GetPetRequest.decode(bytes, limits) })?
+        Pets.watch_pets(mut call, decoded, mut sender)?
+        .Ok(())
+    } catch { e => .Err(e) }
+    let PetsWatchPetsSender { out: out } = move sender
+    (move out, result)
 }
 
 /// Calls `pets.v1.Pets` at `base_url`, such as `https://api.example.com`.
@@ -106,6 +129,30 @@ pub fn PetsClient.r#match(
     let messages = connectrpc.Messages { schema: connectrpc.json.Schema { messages: PETS_JSON_MESSAGES, fields: PETS_JSON_FIELDS, enums: PETS_JSON_ENUMS, values: PETS_JSON_VALUES }, input: 3, output: 2 }
     let reply = connectrpc.call_method(client.base_url, "pets.v1.Pets/Match", messages, pets.v1.MatchRequest.encode(request), options)?
     connectrpc.decode_reply(move reply, { bytes, limits => try pets.v1.GetPetRequest.decode(bytes, limits) })?
+}
+
+/// The answers of `pets.v1.Pets/WatchPets`, as they arrive. `replies` has the headers and trailers.
+pub struct PetsWatchPetsStream { pub replies: connectrpc.ReplyStream }
+
+/// The next message, or `None` once the stream has ended without an error.
+pub fn PetsWatchPetsStream.next(mut stream: PetsWatchPetsStream) -> std.Option<pets.v1.Pet> needs { http.Client } fails { connectrpc.CallFailure } {
+    let messages = connectrpc.Messages { schema: connectrpc.json.Schema { messages: PETS_JSON_MESSAGES, fields: PETS_JSON_FIELDS, enums: PETS_JSON_ENUMS, values: PETS_JSON_VALUES }, input: 2, output: 4 }
+    connectrpc.next_reply(mut stream.replies, messages, { bytes, limits => try pets.v1.Pet.decode(bytes, limits) })?
+}
+
+pub fn PetsWatchPetsStream.close(move stream: PetsWatchPetsStream) needs { http.Client } {
+    let PetsWatchPetsStream { replies: replies } = move stream
+    replies.close()
+}
+
+/// Close the stream when done with it, even after a failure.
+pub fn PetsClient.watch_pets(
+    client: PetsClient,
+    request: pets.v1.GetPetRequest,
+    options: connectrpc.CallOptions = connectrpc.CallOptions {},
+) -> PetsWatchPetsStream needs { http.Client } fails { connectrpc.CallFailure } {
+    let messages = connectrpc.Messages { schema: connectrpc.json.Schema { messages: PETS_JSON_MESSAGES, fields: PETS_JSON_FIELDS, enums: PETS_JSON_ENUMS, values: PETS_JSON_VALUES }, input: 2, output: 4 }
+    PetsWatchPetsStream { replies: connectrpc.open_stream(client.base_url, "pets.v1.Pets/WatchPets", messages, [pets.v1.GetPetRequest.encode(request)], options)? }
 }
 
 /// The server side of `pets.v1.Shop`: provide a layer of it, and answer its routes with

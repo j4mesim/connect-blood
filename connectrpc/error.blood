@@ -63,7 +63,11 @@ pub fn Error.from_json(json: [u8], fallback: Code) -> Option<Error> {
 }
 
 priv fn parse_error(json: [u8], fallback: Code) -> Error fails { std.json.Bad, std.Malformed } {
-    let doc = std.json.Cursor.new(json)
+    error_at(std.json.Cursor.new(json), fallback)?
+}
+
+/// Reads the error object at `doc`.
+priv fn error_at(doc: std.json.Cursor, fallback: Code) -> Error fails { std.json.Bad, std.Malformed } {
     if doc.kind()? != .Object { fail std.Malformed { at: 0 } }
     let code = match doc.opt_str("code")? {
         .Some(name) => Code.from_wire(name) ?? fallback,

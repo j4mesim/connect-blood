@@ -1,0 +1,182 @@
+/// Making streaming calls over any `http.Client`. The request messages are sent together, as `http.Client` takes whole
+/// bodies; the answers are read as they arrive.
+namespace connectrpc
+
+priv const READ_BYTES: u64 = 16_384
+
+/// The answers to a streaming call. It holds a connection, so it must be closed, even after a failure or the last
+/// message. Generated code wraps it in a type that yields the method's own message.
+pub struct ReplyStream {
+    pub headers: http.ClientHeaders,
+    /// Empty until the stream has ended.
+    pub trailers: http.ClientHeaders = http.ClientHeaders.new(),
+    priv codec: Codec,
+    priv message_limit: u64,
+    priv stream_limit: u64,
+    priv received: u64 = 0,
+    priv body: http.BodyHandle,
+    priv unread: Vec<u8> = [],
+    /// Whether the last byte of the body has arrived.
+    priv drained: bool = false,
+    priv ended: Option<Result<(), Error>> = .None,
+}
+
+/// Calls `procedure` with `requests`, which are binary Protobuf, and returns once the answer's headers arrive.
+/// Provide `http.Client.Live` or `http.Client.Reactor` to read messages as they are sent: `http.ClientFetch` waits for
+/// the whole answer first.
+pub fn open_stream(
+    base_url: str,
+    procedure: str,
+    messages: Messages,
+    requests: [Vec<u8>],
+    options: CallOptions,
+) -> ReplyStream needs { http.Client } fails { CallFailure } {
+    open_stream_mode(base_url, procedure, messages, requests, options, true)?
+}
+
+/// [[open_stream]], optionally keeping the HTTP client's default timeouts for a call that answers once.
+priv fn open_stream_mode(
+    base_url: str,
+    procedure: str,
+    messages: Messages,
+    requests: [Vec<u8>],
+    options: CallOptions,
+    may_stay_quiet: bool,
+) -> ReplyStream needs { http.Client } fails { CallFailure } {
+    let frames: Vec<u8> = []
+    for message in requests {
+        match (try write_message(messages, messages.input, options.codec, message)) {
+            .Ok(data) => push_frame(mut frames, 0, data),
+            .Err(e) => fail CallFailure { error: unwritable_request(e) },
+        }
+    }
+    let req = try { stream_request(base_url, procedure, move frames, options, may_stay_quiet)? } catch {
+        e => fail CallFailure { error: Error.new(.InvalidArgument, std.text.show(e)) },
+    }
+    let opened = try { http.Client.open(req)? } catch { e => fail CallFailure { error: transport_error(e) } }
+    let (status, headers, body) = opened.into_parts()
+    if stream_refusal(status, headers, options.codec) is .Some(error) {
+        body.close_quiet()
+        fail CallFailure { error, headers }
+    }
+    ReplyStream {
+        headers,
+        codec: options.codec,
+        message_limit: options.max_response_bytes,
+        stream_limit: options.max_stream_bytes,
+        body,
+    }
+}
+
+/// The next message as binary Protobuf, or `None` once the server has ended the stream without an error. `messages` are
+/// the ones it was opened with. A failure is final: every later call repeats it.
+pub fn ReplyStream.next(mut s: ReplyStream, messages: Messages) -> Option<Vec<u8>> needs { http.Client } fails { CallFailure } {
+    if s.ended is .None {
+        match (try read_frame(mut s, messages)) {
+            .Ok(.Some(message)) => return .Some(message),
+            .Ok(.None) => (),
+            .Err(e) => s.ended = .Some(.Err(e)),
+        }
+    }
+    if s.ended is .Some(.Err(error)) {
+        fail CallFailure { error: error.clone(), headers: s.headers.clone(), trailers: s.trailers.clone() }
+    }
+    .None
+}
+
+/// Ends the call. A server that is still sending is cut off.
+pub fn ReplyStream.close(move s: ReplyStream) needs { http.Client } {
+    let ReplyStream { body, .. } = move s
+    body.close_quiet()
+}
+
+/// Calls a procedure that takes many messages and answers with one.
+pub fn call_client_stream(
+    base_url: str,
+    procedure: str,
+    messages: Messages,
+    requests: [Vec<u8>],
+    options: CallOptions,
+) -> Reply<Vec<u8>> needs { http.Client } fails { CallFailure } {
+    let stream = open_stream_mode(base_url, procedure, messages, requests, options, false)?
+    defer stream.close()
+    let first = stream.next(messages)?
+    // Reading on also finds an error sent after the message.
+    let second: Option<Vec<u8>> = if first is .Some(_) { stream.next(messages)? } else { .None }
+    let headers = stream.headers.clone()
+    let trailers = stream.trailers.clone()
+    if second is .Some(_) {
+        fail CallFailure { error: Error.new(.Unimplemented, "the server sent more than one response message"), headers, trailers }
+    }
+    let .Some(message) = first else {
+        fail CallFailure { error: Error.new(.Unimplemented, "the server sent no response message"), headers, trailers }
+    }
+    Reply { message, headers, trailers }
+}
+
+priv fn stream_request(
+    base_url: str,
+    procedure: str,
+    move frames: Vec<u8>,
+    options: CallOptions,
+    may_stay_quiet: bool,
+) -> http.ClientRequest fails { http.InvalidHeader } {
+    let req = request(base_url, procedure, move frames, options)?.with_max_response_bytes(options.max_stream_bytes)
+    req.headers.set("content-type", stream_type(options.codec))?
+    req.headers.set("connect-accept-encoding", "identity")?
+    if may_stay_quiet && options.timeout_ms is .None {
+        req.timeout = http.ClientTimeout { connect_ms: http.ClientTimeout.default().connect_ms, headers_ms: 0, total_ms: 0, idle_ms: 0 }
+    }
+    req
+}
+
+/// Why a response isn't a stream in `codec`, or `None` when it is.
+priv fn stream_refusal(status: u16, headers: http.ClientHeaders, codec: Codec) -> Option<Error> {
+    if status != 200 { return .Some(Error.new(Code.from_http_status(status), "HTTP status ${status}")) }
+    let content_type = headers.get("content-type") ?? ""
+    if !is_codec(content_type, stream_type(codec), codec) {
+        // Any stream type means a Connect server that chose wrong; anything else isn't a Connect server.
+        let known = std.text.ascii_lower_str(content_type).starts_with(STREAM_TYPE_PREFIX)
+        let code: Code = if known { .Internal } else { .Unknown }
+        return .Some(Error.new(code, "unexpected response content type \"${content_type}\""))
+    }
+    for name in [HEADER_ENCODING, HEADER_STREAM_ENCODING] {
+        let encoding = headers.get(name) ?? "identity"
+        if !encoding.eq_ignore_ascii_case("identity") {
+            return .Some(Error.new(.Internal, "response uses unrequested compression ${encoding}"))
+        }
+    }
+    .None
+}
+
+/// Reads until a whole frame has arrived. `None` means it was the last one, which sets `ended` and the trailers.
+priv fn read_frame(mut s: ReplyStream, messages: Messages) -> Option<Vec<u8>> needs { http.Client } fails { Error } {
+    loop {
+        if frame_header(s.unread) is .Some(frame) {
+            if frame.flags == 0 && frame.len > s.message_limit {
+                fail Error.new(.ResourceExhausted, "response message is larger than the client allows")
+            }
+            let end = FRAME_HEADER + frame.len
+            if s.unread.len() >= end {
+                let data = s.unread[FRAME_HEADER..end].to_vec()
+                s.unread.consume(end)
+                if frame.flags == 0 { return .Some(read_response(messages, s.codec, data)?) }
+                if frame.flags != FLAG_END { fail bad_flags(frame.flags) }
+                let .Some(last) = end_from_json(data) else { fail Error.new(.Internal, "malformed end of stream") }
+                let StreamEnd { error, trailers } = last
+                s.trailers = trailers
+                if s.unread.len() > 0 { fail Error.new(.Internal, "the stream continues after its end") }
+                s.ended = .Some(match error { .Some(e) => .Err(e), .None => .Ok(()) })
+                return .None
+            }
+        }
+        if s.drained { fail Error.new(.Internal, "the response ended without an end of stream") }
+        let chunk = try { http.Client.read_body(mut s.body, READ_BYTES)? } catch { e => fail transport_error(e) }
+        if s.received > s.stream_limit || chunk.data.len() > s.stream_limit - s.received {
+            fail Error.new(.ResourceExhausted, "response stream is larger than the client allows")
+        }
+        s.received += chunk.data.len()
+        s.unread.push_bytes(chunk.data)
+        s.drained = chunk.done
+    }
+}

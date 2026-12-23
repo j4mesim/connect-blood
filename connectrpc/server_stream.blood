@@ -1,0 +1,101 @@
+/// Serving streaming calls from an ordinary `http.App`. The request has arrived in full before the handler runs, and
+/// the answer is sent when it returns: the protocol allows both on HTTP/1.1, where the two sides can't take turns.
+namespace connectrpc
+
+/// What the handler of a streaming call sends its answers to. Generated code wraps it in a type that takes the
+/// method's own message.
+pub struct Sender {
+    priv codec: Codec,
+    priv limit: u64,
+    priv frames: Vec<u8> = [],
+}
+
+/// Sends one of the method's response messages, given as binary Protobuf.
+pub fn Sender.send(mut out: Sender, messages: Messages, message: [u8]) fails { Error } {
+    let data = write_response(messages, out.codec, message)?
+    if out.frames.len() + FRAME_HEADER + data.len() > out.limit {
+        fail Error.new(.ResourceExhausted, "the stream is longer than the server can hold")
+    }
+    push_frame(mut out.frames, 0, data)
+}
+
+/// Whether the client sends one message or any number.
+@derive(Copy, Eq)
+pub enum Requests { One, Many }
+
+/// Answers `req`, a POST to a streaming procedure's path. `handler` gets the request messages, which are as many as
+/// `requests` says, and gives back the [[Sender]] it was lent along with its result.
+/// The status is 200 even for a failure, which the end of the stream carries.
+pub fn serve_stream(
+    req: http.Request,
+    options: ServerOptions,
+    messages: Messages,
+    requests: Requests,
+    handler: |mut ServerCall, [Vec<u8>], move Sender| -> (Sender, Result<(), Error>),
+) -> http.Response needs { std.sys.Clock } {
+    if req.method() != .Post { return http.Response.wrong_method("POST") }
+    let content_type = req.header("content-type") ?? ""
+    let codec: Codec = if is_media_type(content_type, stream_type(.Json)) { .Json } else { .Proto }
+    if !is_codec(content_type, stream_type(codec), codec) {
+        return http.Response.empty(415).with_header("Accept-Post", STREAM_PROTO_AND_JSON)
+    }
+    let call = ServerCall { request_headers: request_headers(req) }
+    let frames: Vec<u8> = []
+    let error: Option<Error> = .None
+    match (try read_requests(req.body_bytes(), mut call, messages, codec, requests, options)) {
+        .Ok(received) => {
+            let (sender, answered) = handler(mut call, received, Sender { codec, limit: options.max_stream_bytes })
+            let Sender { frames: sent, .. } = move sender
+            frames = sent
+            let result: Result<(), Error> = match answered { .Ok(_) => try call.check_deadline(), .Err(e) => .Err(e) }
+            if result is .Err(e) { error = .Some(e) }
+        },
+        .Err(e) => error = .Some(e),
+    }
+    push_frame(mut frames, FLAG_END, end_to_json(StreamEnd { error, trailers: call.response_trailers.clone() }))
+    with_headers(http.Response.bytes(200, move frames).with_content_type(stream_type(codec)), call)
+}
+
+/// The messages in a request that keeps to the protocol, as binary Protobuf.
+priv fn read_requests(
+    body: [u8],
+    mut call: ServerCall,
+    messages: Messages,
+    codec: Codec,
+    requests: Requests,
+    options: ServerOptions,
+) -> Vec<Vec<u8>> needs { std.sys.Clock } fails { Error } {
+    accept(mut call, HEADER_STREAM_ENCODING)?
+    accept_http_encoding(call)?
+    let out: Vec<Vec<u8>> = []
+    let at: u64 = 0
+    while at < body.len() {
+        let rest = body[at..body.len()]
+        let .Some(frame) = frame_header(rest) else { fail cut_short() }
+        if frame.flags != 0 { fail bad_flags(frame.flags) }
+        if frame.len > options.max_request_bytes { fail request_too_large() }
+        if rest.len() < FRAME_HEADER + frame.len { fail cut_short() }
+        out.push(read_request(messages, codec, rest[FRAME_HEADER..FRAME_HEADER + frame.len])?)
+        at += FRAME_HEADER + frame.len
+    }
+    if requests == .One && out.len() != 1 {
+        fail Error.new(.Unimplemented, "this method takes one request message, not ${out.len()}")
+    }
+    out
+}
+
+priv fn cut_short() -> Error { Error.new(.InvalidArgument, "the request ends inside a message") }
+
+/// A body compressed at the HTTP level is as unsupported as one compressed as frames.
+priv fn accept_http_encoding(call: ServerCall) fails { Error } {
+    let encoding = call.request_headers.get(HEADER_ENCODING) ?? "identity"
+    if !encoding.eq_ignore_ascii_case("identity") {
+        fail Error.new(.Unimplemented, "unknown compression: supported encodings are identity")
+    }
+}
+
+/// The error for a frame with flags its sender had no right to set.
+priv fn bad_flags(flags: u8) -> Error {
+    if flags & FLAG_COMPRESSED != 0 { return Error.new(.Internal, "a message is compressed, though no compression was named") }
+    Error.new(.Internal, "a message has unknown flags ${flags}")
+}

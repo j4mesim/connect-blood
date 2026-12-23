@@ -11,6 +11,12 @@ priv layer Shelter: pets.v1.connect.Pets {
     fn r#match(mut _call: connectrpc.ServerCall, _request: pets.v1.MatchRequest) -> pets.v1.GetPetRequest fails { connectrpc.Error } {
         pets.v1.GetPetRequest { pet_id: 7 }
     }
+
+    fn watch_pets(mut call: connectrpc.ServerCall, request: pets.v1.GetPetRequest, mut out: pets.v1.connect.PetsWatchPetsSender) fails { connectrpc.Error } {
+        call.response_trailers.append("x-cost", "1") ?? ()
+        for name in ["Rex", "Tom"] { out.send(pets.v1.Pet { pet_id: request.pet_id, name: name.clone() })? }
+        if request.pet_id == 0 { fail connectrpc.Error.new(.NotFound, "no such pet") }
+    }
 }
 
 priv layer Till: pets.v1.connect.Shop {
@@ -36,7 +42,11 @@ priv layer Site: http.App needs { pets.v1.connect.Pets, pets.v1.connect.Shop, st
 
 /// What `Site` answers to `body`, as the response a client would get.
 priv fn answer(path: str, body: [u8], codec: connectrpc.Codec = .Proto) -> http.ClientStubConfig needs { http.App } fails { http.InvalidHeader } {
-    let res = http.call(.Post, path, "content-type: ${codec.content_type()}\r\n", std.text.from_utf8_lossy(body))
+    answer_as(path, body, codec.content_type())?
+}
+
+priv fn answer_as(path: str, body: [u8], content_type: str) -> http.ClientStubConfig needs { http.App } fails { http.InvalidHeader } {
+    let res = http.call(.Post, path, "content-type: ${content_type}\r\n", std.text.from_utf8_lossy(body))
     let headers = http.ClientHeaders.new()
     headers.append("content-type", res.content_type)?
     if res.header("trailer-x-cost") is .Some(cost) { headers.append("trailer-x-cost", cost)? }
@@ -105,7 +115,34 @@ test "two services share an app, and one may have a prefix" {
         }
         let proto_type = "content-type: application/proto\r\n"
         assert http.call(.Post, "/pets.v1.Shop/PriceOf", proto_type).status == 404
-        assert http.call(.Post, "/pets.v1.Pets/WatchPets", proto_type).status == 404
+        // A stream has content types of its own.
+        assert http.call(.Post, "/pets.v1.Pets/WatchPets", proto_type).status == 415
         assert http.call(.Post, "/pets.v1.Pets/GetPet", proto_type, "\u{1}").status == 400
+    }
+}
+
+/// The names a client is sent, and why the stream failed if it did.
+priv fn watched(pet_id: i64) -> (std.Vec<str>, std.Option<connectrpc.Error>) needs { http.Client } fails { connectrpc.CallFailure } {
+    let names: std.Vec<str> = []
+    let pets = pets.v1.connect.PetsClient { base_url: "https://a.test" }.watch_pets(pets.v1.GetPetRequest { pet_id })?
+    defer pets.close()
+    loop {
+        match (try pets.next()) {
+            .Ok(.Some(pet)) => names.push(pet.name),
+            .Ok(.None) => return (names, .None),
+            .Err(e) => return (names, .Some(e.error)),
+        }
+    }
+}
+
+test "a stream yields each message, then its error if it has one" {
+    let none: std.Option<connectrpc.Error> = .None
+    provide { std.sys.Clock.Test, Shelter, Till, Site } {
+        // A frame holding pet 7, and an empty one, which is pet 0.
+        for (body, error) in [([0u8, 0, 0, 0, 2, 0x08, 7].to_vec(), none), ([0u8, 0, 0, 0, 0].to_vec(), .Some(connectrpc.Error.new(.NotFound, "no such pet")))] {
+            provide { http.Client.Stub(answer_as("/pets.v1.Pets/WatchPets", body, "application/connect+proto")?) } {
+                assert watched(7)? == (["Rex", "Tom"], error.clone())
+            }
+        }
     }
 }

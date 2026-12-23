@@ -52,7 +52,7 @@ pub fn generate(move request: plugin.CodeGeneratorRequest) -> Vec<plugin.CodeGen
         out.push(plugin.CodeGeneratorResponse_File { name: m.output_path.clone(), content: with_header(m.source_path, m.content) })
         let .Some(source) = schema.file(m.source_path) else { continue }
         if source.services.is_empty() { continue }
-        out.push(plugin.CodeGeneratorResponse_File { name: sidecar_path(source.path), content: sidecar(schema, renamed, source) })
+        out.push(plugin.CodeGeneratorResponse_File { name: sidecar_path(source.path), content: sidecar(schema, renamed, source)? })
     }
     out
 }
