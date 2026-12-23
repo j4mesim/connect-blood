@@ -38,6 +38,9 @@ priv const MAX_TIMEOUT_DIGITS: u64 = 10
 priv const MAX_TIMEOUT_MS: u64 = 9_999_999_999
 priv const NS_PER_MS: u64 = 1_000_000
 
+/// The first header called `name`, or an empty string. One that isn't UTF-8 still shows up, as text nothing expects.
+priv fn header_text(headers: http.ClientHeaders, name: str) -> str { std.text.from_utf8_lossy(headers.get_bytes(name) ?? []) }
+
 /// Whether `content_type` names `media_type`, ignoring case and parameters such as `charset`.
 priv fn is_media_type(content_type: str, media_type: str) -> bool {
     let end = std.text.find_byte_in(content_type, 0, content_type.len(), ';')

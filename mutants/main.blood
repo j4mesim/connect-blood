@@ -1,5 +1,5 @@
-/// Runs the tests of `connectrpc` and the plugin once for each bug in [[MUTANTS]], [[JSON_MUTANTS]], [[STREAM_MUTANTS]] and
-/// [[PLUGIN_MUTANTS]].
+/// Runs the tests of `connectrpc` and the plugin once for each bug in [[MUTANTS]], [[JSON_MUTANTS]], [[STREAM_MUTANTS]],
+/// [[COMPRESSION_MUTANTS]] and [[PLUGIN_MUTANTS]].
 namespace mutants
 
 @derive(Copy)
@@ -27,8 +27,8 @@ priv fn run() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails {
         std.sys.Stdio.eprintln("mutants: the tests must pass before any bug is added")
         return 2
     }
-    let caught = count_caught(MUTANTS)? + count_caught(JSON_MUTANTS)? + count_caught(STREAM_MUTANTS)? + count_caught(PLUGIN_MUTANTS)?
-    let all = MUTANTS.len + JSON_MUTANTS.len + STREAM_MUTANTS.len + PLUGIN_MUTANTS.len
+    let caught = count_caught(MUTANTS)? + count_caught(JSON_MUTANTS)? + count_caught(STREAM_MUTANTS)? + count_caught(COMPRESSION_MUTANTS)? + count_caught(PLUGIN_MUTANTS)?
+    let all = MUTANTS.len + JSON_MUTANTS.len + STREAM_MUTANTS.len + COMPRESSION_MUTANTS.len + PLUGIN_MUTANTS.len
     std.sys.Stdio.write_out("${caught} of ${all} bugs caught\n")?
     if caught == all { 0 } else { 1 }
 }

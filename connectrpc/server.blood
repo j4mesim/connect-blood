@@ -4,12 +4,16 @@ namespace connectrpc
 /// Limits for a server.
 @derive(Copy)
 pub struct ServerOptions {
-    /// The largest request message, in bytes. Past it a call fails `ResourceExhausted`. Set the HTTP
+    /// The largest request message, in bytes, once decompressed. Past it a call fails `ResourceExhausted`. Set the HTTP
     /// server's `max_body` higher, or it answers a plain 413 first.
     pub max_request_bytes: u64 = 4_194_304,
     /// The largest answer to a streaming call that is held in memory until the handler returns, in bytes. Past it
-    /// [[Sender.send]] fails `ResourceExhausted`. What [[serve_live]] sends at once has no such limit.
+    /// [[Sender.send]] fails `ResourceExhausted`. What [[serve_live]] sends at once has no such limit. The messages of
+    /// a streaming request may not decompress to more than this together, either.
     pub max_stream_bytes: u64 = 67_108_864,
+    /// Messages at least this long, in bytes, are compressed for a client that can read them so. `std.u64.MAX` turns
+    /// that off. Requests may be compressed either way.
+    pub compress_min_bytes: u64 = 1_024,
 }
 
 /// One call as its handler sees it: the request's metadata, and the metadata to answer with.
@@ -59,14 +63,22 @@ priv fn serve(
     }
     let call = ServerCall { request_headers: request_headers(req) }
     let result: Result<Vec<u8>, Error> = try {
-        accept(mut call, HEADER_ENCODING)?
-        if req.body_bytes().len() > options.max_request_bytes { fail request_too_large() }
-        let answer = handler(mut call, req.body_bytes())
+        let compression = accept(mut call, HEADER_ENCODING)?
+        let answer = if compression == .Identity {
+            if req.body_bytes().len() > options.max_request_bytes { fail request_too_large() }
+            handler(mut call, req.body_bytes())
+        } else {
+            handler(mut call, read_compressed_request(compression, req.body_bytes(), options.max_request_bytes)?)
+        }
         call.check_deadline()?
         move answer
     } catch { e => .Err(e) }
+    let asked_in = named_compression(call.request_headers, HEADER_ENCODING) ?? .Identity
     let response = match move result {
-        .Ok(message) => http.Response.bytes(200, move message).with_content_type(codec.content_type()),
+        .Ok(message) => match compress_worthwhile(accepted_compression(call.request_headers, "accept-encoding", asked_in), options.compress_min_bytes, message) {
+            .Some(small) => http.Response.bytes(200, move small).with_content_type(codec.content_type()).with_header(HEADER_ENCODING, "gzip"),
+            .None => http.Response.bytes(200, move message).with_content_type(codec.content_type()),
+        },
         .Err(e) => error_response(e),
     }
     with_trailers(with_headers(move response, call), call)
@@ -79,18 +91,14 @@ pub fn error_response(e: Error) -> http.Response {
 
 priv fn request_too_large() -> Error { Error.new(.ResourceExhausted, "request message is larger than the server allows") }
 
-/// Checks the protocol headers and starts the deadline. `encoding_header` names the messages' compression.
-priv fn accept(mut call: ServerCall, encoding_header: str) needs { std.sys.Clock } fails { Error } {
-    let version = call.request_headers.get(HEADER_VERSION) ?? PROTOCOL_VERSION
-    if version != PROTOCOL_VERSION {
+/// Checks the protocol headers and starts the deadline. Returns the messages' compression, which `encoding_header` names.
+priv fn accept(mut call: ServerCall, encoding_header: str) -> Compression needs { std.sys.Clock } fails { Error } {
+    if call.request_headers.contains(HEADER_VERSION) && header_text(call.request_headers, HEADER_VERSION) != PROTOCOL_VERSION {
         fail Error.new(.InvalidArgument, "connect-protocol-version must be \"1\"")
     }
-    let encoding = call.request_headers.get(encoding_header) ?? "identity"
-    if !encoding.eq_ignore_ascii_case("identity") {
-        fail Error.new(.Unimplemented, "unknown compression: supported encodings are identity")
-    }
-    if call.request_headers.get(HEADER_TIMEOUT) is .Some(value) {
-        match parse_timeout(value) {
+    let .Some(compression) = named_compression(call.request_headers, encoding_header) else { fail unknown_compression() }
+    if call.request_headers.contains(HEADER_TIMEOUT) {
+        match parse_timeout(header_text(call.request_headers, HEADER_TIMEOUT)) {
             .Some(ms) => {
                 call.timeout_ms = .Some(ms)
                 call.deadline_ns = .Some(std.sys.Clock.now() + ms * NS_PER_MS)
@@ -99,6 +107,7 @@ priv fn accept(mut call: ServerCall, encoding_header: str) needs { std.sys.Clock
         }
     }
     call.check_deadline()?
+    compression
 }
 
 /// Every request header, in order. The HTTP parser has already checked each line.

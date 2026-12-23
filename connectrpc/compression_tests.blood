@@ -1,0 +1,268 @@
+/// Tests for gzip on both sides, for unary calls and streams.
+namespace connectrpc
+
+priv const LONG: u64 = 2_000
+
+/// `n` bytes that gzip shortens.
+priv fn long_text(n: u64) -> Vec<u8> { bytes_of(std.text.repeat("a", n)) }
+
+/// `data` in gzip.
+priv fn zipped(data: [u8]) -> Vec<u8> { std.compress.gzip.compress(data) }
+
+priv layer GzipApp(options: ServerOptions): http.App needs { std.sys.Clock } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Post, "/s/Echo", 0)?
+        b.add(.Post, "/s/Stream", 1)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if req.route_id() == 0 { return serve_unary(req, options, { _call, body => .Ok(body.to_vec()) }) }
+        let messages = Messages { schema: connectrpc.json.Schema { messages: MESSAGES, fields: FIELDS, enums: ENUMS, values: VALUES }, input: 0, output: 1 }
+        serve_stream(req, options, messages, .Many, { call, received, move sender =>
+            let out = sender
+            let result: Result<(), Error> = try {
+                for message in received { out.send(call, messages, message)? }
+                .Ok(())
+            } catch { e => .Err(e) }
+            (move out, result)
+        })
+    }
+}
+
+priv struct GzipAnswer { status: u16, encoding: str, body: Vec<u8> }
+
+/// What a server with `options` answers. `encoding` is the header that names a compressed body, if any does.
+priv fn ask_gzip(path: str, headers: str, body: [u8], encoding: str, options: ServerOptions = ServerOptions {}) -> GzipAnswer needs { std.sys.Clock } {
+    provide { GzipApp(options) } {
+        let raw = std.bytes.Bytes.new()
+        raw.push_str("POST ${path} HTTP/1.1\r\nHost: a\r\nContent-Length: ${body.len()}\r\n${headers}\r\n")
+        raw.push_bytes(body)
+        let res = http.call_raw(raw.view_of(), http.Config {})
+        let named: str = ""
+        for (name, value) in res.headers { if name.eq_ignore_ascii_case(encoding) { named = value.clone() } }
+        GzipAnswer { status: res.status, encoding: named, body: res.body.clone() }
+    }
+}
+
+priv fn echo_gzip(accept: str, body: [u8], options: ServerOptions = ServerOptions {}) -> GzipAnswer needs { std.sys.Clock } {
+    ask_gzip("/s/Echo", "${PROTO}${accept}", body, "content-encoding", options)
+}
+
+test "a server compresses a long message for a client that can read it" {
+    provide { std.sys.Clock.Test } {
+        let long = long_text(LONG)
+        for accept in ["gzip", "br, GZIP;q=0.5", "deflate , gzip ; q=1.0", "br\r\nAccept-Encoding: gzip"] {
+            let res = echo_gzip("Accept-Encoding: ${accept}\r\n", long)
+            assert res.encoding == "gzip"
+            assert res.body.len() < 100
+            assert std.compress.gzip.decompress(res.body, LONG)? == long
+        }
+        for accept in ["", "Accept-Encoding: identity\r\n", "Accept-Encoding: gzip;q=0\r\n", "Accept-Encoding: gzip; q=0.00\r\n", "Accept-Encoding: gzipped\r\n"] {
+            let res = echo_gzip(accept, long)
+            assert res.encoding == ""
+            assert res.body == long
+        }
+    }
+}
+
+test "a server compresses only what is long enough and gets shorter" {
+    provide { std.sys.Clock.Test } {
+        let accept = "Accept-Encoding: gzip\r\n"
+        assert echo_gzip(accept, long_text(1_023)).encoding == ""
+        assert echo_gzip(accept, long_text(1_024)).encoding == "gzip"
+        assert echo_gzip(accept, b"hi", ServerOptions { compress_min_bytes: 0 }).encoding == ""
+        assert echo_gzip(accept, long_text(LONG), ServerOptions { compress_min_bytes: std.u64.MAX }).encoding == ""
+    }
+}
+
+test "a server reads a compressed message within its limit" {
+    provide { std.sys.Clock.Test } {
+        let gzip = "Content-Encoding: GZIP\r\n"
+        let options = ServerOptions { max_request_bytes: LONG }
+        assert echo_gzip("${gzip}Accept-Encoding: identity\r\n", zipped(long_text(LONG)), options).body == long_text(LONG)
+        // No body at all is an empty message.
+        assert echo_gzip(gzip, [], options).status == 200
+        assert json_code_of(echo_gzip(gzip, zipped(long_text(LONG + 1)), options).body) == .Some(.ResourceExhausted)
+        assert json_code_of(echo_gzip(gzip, long_text(20), options).body) == .Some(.InvalidArgument)
+        let cut = zipped(long_text(LONG))
+        cut.truncate(cut.len() - 1)
+        assert json_code_of(echo_gzip(gzip, cut, options).body) == .Some(.InvalidArgument)
+    }
+}
+
+/// A message `t.Ask` and `t.Answer` both read, `n` bytes in all, with a field neither knows.
+priv fn padded(n: u64) -> Vec<u8> {
+    let out: Vec<u8> = [0x7a, 0x80 | ((n - 3) & 0x7f).to_u8(), ((n - 3) >> 7).to_u8()]
+    out.push_bytes(long_text(n - 3))
+    out
+}
+
+test "a server compresses a stream message by message" {
+    provide { std.sys.Clock.Test } {
+        let long = padded(LONG)
+        let asked = joined([framed(1, zipped(long)), framed(0, [0x08, 3]), framed(1, [])])
+        let headers = "${PROTO_STREAM}Connect-Content-Encoding: gzip\r\n"
+        let plain = ask_gzip("/s/Stream", "${headers}Connect-Accept-Encoding: identity\r\n", asked, "connect-content-encoding")
+        assert plain.encoding == ""
+        assert split_frames(plain.body) == ([long.clone(), [0x08, 3], []], "{}")
+        let packed = ask_gzip("/s/Stream", "${headers}Connect-Accept-Encoding: gzip\r\n", asked, "connect-content-encoding")
+        assert packed.encoding == "gzip"
+        assert packed.body[0] == FLAG_COMPRESSED
+        let (messages, end) = split_frames(packed.body)
+        assert std.compress.gzip.decompress(messages[0], LONG)? == long
+        // Too short to be worth it, so its own flag says that it isn't compressed.
+        assert messages[1] == [0x08, 3]
+        assert end == "{}"
+        assert ask_gzip("/s/Stream", "${PROTO_STREAM}Accept-Encoding: gzip\r\n", framed(0, long), "connect-content-encoding").encoding == ""
+    }
+}
+
+test "a compressed stream has a limit for each message and for all of them" {
+    provide { std.sys.Clock.Test } {
+        let headers = "${PROTO_STREAM}Connect-Content-Encoding: gzip\r\n"
+        let long = framed(1, zipped(padded(LONG)))
+        let two = joined([long.clone(), long.clone()])
+        let cases: [(Vec<u8>, ServerOptions, str); 5] = [
+            (long.clone(), ServerOptions { max_request_bytes: LONG }, "{}"),
+            (long.clone(), ServerOptions { max_request_bytes: LONG - 1 }, "resource_exhausted"),
+            (two.clone(), ServerOptions { max_stream_bytes: LONG * 2 - 1 }, "resource_exhausted"),
+            (framed(1, b"not gzip"), ServerOptions {}, "invalid_argument"),
+            (framed(4, []), ServerOptions {}, "internal"),
+        ]
+        for (body, options, want) in cases {
+            let (_, end) = split_frames(ask_gzip("/s/Stream", headers, body, "", options).body)
+            assert end.contains(want)
+        }
+    }
+}
+
+test "a client that doesn't say what it reads gets what it sent" {
+    provide { std.sys.Clock.Test } {
+        let long = zipped(long_text(LONG))
+        assert echo_gzip("Content-Encoding: gzip\r\n", long).encoding == "gzip"
+        assert echo_gzip("Content-Encoding: gzip\r\nAccept-Encoding: br\r\n", long).encoding == ""
+        assert echo_gzip("", long_text(LONG)).encoding == ""
+        let body = framed(1, zipped(padded(LONG)))
+        assert ask_gzip("/s/Stream", "${PROTO_STREAM}Connect-Content-Encoding: gzip\r\n", body, "connect-content-encoding").encoding == "gzip"
+    }
+}
+
+/// 128 bytes that gzip makes longer.
+priv fn noise() -> Vec<u8> {
+    let out: Vec<u8> = []
+    let x: u64 = 1
+    for _i in 0..128 {
+        x = x * 48_271 % 2_147_483_647
+        out.push((x >> 8 & 255).to_u8())
+    }
+    out
+}
+
+test "a limit is for a message, not for what gzip makes of it" {
+    // As field 2, which no schema here knows.
+    let message = joined([[0x12, 0x80, 0x01], noise()])
+    let size = message.len()
+    let packed = zipped(message)
+    assert packed.len() > size
+    provide { std.sys.Clock.Test } {
+        let cases: [(u64, u16, str); 2] = [(size, 200, "{}"), (size - 1, 429, "resource_exhausted")]
+        for (limit, status, end) in cases {
+            let options = ServerOptions { max_request_bytes: limit }
+            assert echo_gzip("Content-Encoding: gzip\r\n", packed, options).status == status
+            let (_, got) = split_frames(ask_gzip("/s/Stream", "${PROTO_STREAM}Connect-Content-Encoding: gzip\r\n", framed(1, packed), "", options).body)
+            assert got.contains(end)
+        }
+    }
+    let named = [("content-type", "application/connect+proto"), ("connect-content-encoding", "gzip")]
+    let body = joined([framed(1, packed), good_end()])
+    for limit in [size, size - 1] {
+        let options = CallOptions { max_response_bytes: limit }
+        assert gzip_answer(200, "application/proto", packed, options)?.is_ok() == (limit == size)
+        provide { http.Client.Stub(stub_stream(body, 3, 200, named)?) } {
+            let (got, failure) = read_all(options)
+            assert got.len() == (if limit == size { 1 } else { 0 })
+            assert code_of(failure) == (if limit == size { .None } else { .Some(.ResourceExhausted) })
+        }
+    }
+    // Longer than gzip could make it: refused before it has all arrived.
+    let endless: Vec<u8> = [1, 0, 1, 0, 0]
+    provide { std.sys.Clock.Test } {
+        let (_, got) = split_frames(ask_gzip("/s/Stream", "${PROTO_STREAM}Connect-Content-Encoding: gzip\r\n", endless, "", ServerOptions { max_request_bytes: size }).body)
+        assert got.contains("resource_exhausted")
+    }
+    assert compressed_limit(std.u64.MAX) == std.u64.MAX
+}
+
+test "a header that isn't text is not a missing header" {
+    let headers = http.ClientHeaders.new()
+    headers.append_bytes("content-encoding", [0xff])?
+    assert named_compression(headers, "content-encoding") is .None
+    assert named_compression(headers, "connect-content-encoding") == .Some(.Identity)
+    provide { std.sys.Clock.Test } {
+        for name in [HEADER_VERSION, HEADER_TIMEOUT] {
+            let call = ServerCall { request_headers: http.ClientHeaders.new() }
+            call.request_headers.append_bytes(name, [0xff])?
+            match (try accept(mut call, HEADER_ENCODING)) { .Ok(_) => assert false, .Err(e) => assert e.code == .InvalidArgument }
+        }
+    }
+}
+
+test "a client sends compressed messages when told to" {
+    let reply = [("content-type", "application/proto")]
+    provide { http.Client.Stub(reply_with(200, reply, "ok")?) } {
+        let _ = call_echo(CallOptions { compression: .Gzip })?
+        let sent = http.ClientStubCtrl.requests()
+        assert sent[0].headers.get("content-encoding") == .Some("gzip")
+        assert sent[0].body == .Bytes { data: zipped([1, 2]) }
+    }
+    provide { http.Client.Stub(stub_stream(good_end())?) } {
+        let _ = read_all(CallOptions { compression: .Gzip })
+        let sent = http.ClientStubCtrl.requests()
+        assert sent[0].headers.get("connect-content-encoding") == .Some("gzip")
+        assert !sent[0].headers.contains("content-encoding")
+        assert sent[0].body == .Bytes { data: joined([framed(1, zipped([0x08, 3])), framed(1, zipped([]))]) }
+    }
+}
+
+priv fn gzip_answer(status: u16, kind: str, body: [u8], options: CallOptions = CallOptions {}) -> Result<Vec<u8>, Code> fails { http.InvalidHeader } {
+    let h = http.ClientHeaders.new()
+    h.append("content-type", kind)?
+    h.append("content-encoding", "gzip")?
+    let route = http.StubRoute.ok(.Post, .Any, status, move h, body.to_vec())
+    provide { http.Client.Stub(http.ClientStubConfig.empty().with_route(move route)) } {
+        match (try call_echo(options)) { .Ok(reply) => .Ok(reply.message), .Err(e) => .Err(e.error.code) }
+    }
+}
+
+test "a client reads a compressed answer, or error, within its limit" {
+    let long = zipped(long_text(LONG))
+    let options = CallOptions { max_response_bytes: LONG }
+    assert gzip_answer(200, "application/proto", long, options)? == .Ok(long_text(LONG))
+    assert gzip_answer(200, "application/proto", zipped(long_text(LONG + 1)), options)? == .Err(.ResourceExhausted)
+    assert gzip_answer(200, "application/proto", b"not gzip")? == .Err(.Internal)
+    assert gzip_answer(404, "application/json", zipped(b"{\"code\":\"data_loss\"}"))? == .Err(.DataLoss)
+}
+
+test "a client reads a stream with compressed messages in it" {
+    let named = [("content-type", "application/connect+proto"), ("connect-content-encoding", "gzip")]
+    let long = long_text(LONG)
+    // The end may be compressed too, and is no message.
+    let end = framed(FLAG_END | FLAG_COMPRESSED, zipped(b"{\"metadata\":{\"x-padding\":[\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"]}}"))
+    let body = joined([framed(1, zipped(long)), framed(0, [0x08, 3]), framed(1, []), end.clone()])
+    provide { http.Client.Stub(stub_stream(body, 3, 200, named)?) } {
+        let (got, failure) = read_all(CallOptions { max_response_bytes: LONG })
+        assert got == [long.clone(), [0x08, 3], []]
+        assert failure is .None
+    }
+    provide { http.Client.Stub(stub_stream(body, 3, 200, named)?) } {
+        let (got, failure) = read_all(CallOptions { max_response_bytes: LONG - 1 })
+        assert got.is_empty()
+        assert code_of(failure) == .Some(.ResourceExhausted)
+    }
+    let small = joined([framed(0, [0x08, 3]), framed(1, zipped(b"x")), end])
+    provide { http.Client.Stub(stub_stream(small, 3, 200, named)?) } {
+        let (got, failure) = read_all(CallOptions { max_response_bytes: 30 })
+        assert got == [[0x08, 3], b"x".to_vec()]
+        assert failure is .None
+    }
+}

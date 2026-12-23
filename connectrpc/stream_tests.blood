@@ -128,7 +128,7 @@ test "a stream request that breaks the protocol never reaches the handler" {
             (framed(2, b"{}"), "", "internal"),
             (framed(0, b"thirteen byte"), "", "resource_exhausted"),
             ([0, 0xff, 0xff, 0xff, 0xff], "", "resource_exhausted"),
-            ([], "connect-content-encoding: gzip\r\n", "unimplemented"),
+            ([], "connect-content-encoding: br\r\n", "unimplemented"),
             ([], "content-encoding: gzip\r\n", "unimplemented"),
             ([], "connect-protocol-version: 2\r\n", "invalid_argument"),
             ([], "connect-timeout-ms: 0\r\n", "deadline_exceeded"),
@@ -226,7 +226,9 @@ test "a client sends every message in one body, with the stream's own headers" {
         let sent = http.ClientStubCtrl.requests()
         assert sent[0].url == "https://a.test/t.Pets/Watch"
         assert sent[0].headers.get_all("content-type") == ["application/connect+proto"]
-        assert sent[0].headers.get("connect-accept-encoding") == .Some("identity")
+        assert sent[0].headers.get("connect-accept-encoding") == .Some("gzip")
+        assert sent[0].headers.get("accept-encoding") == .Some("identity")
+        assert !sent[0].headers.contains("connect-content-encoding")
         assert sent[0].headers.get("connect-protocol-version") == .Some("1")
         assert sent[0].headers.get("connect-timeout-ms") == .Some("250")
         assert sent[0].headers.get("x-tag") == .Some("a")
@@ -380,11 +382,11 @@ test "an answer that isn't a stream gets a code" {
         }
     }
     for name in ["content-encoding", "connect-content-encoding"] {
-        let headers = [("content-type", "application/connect+proto"), (name.clone(), "gzip"), ("x-a", "1")]
+        let headers = [("content-type", "application/connect+proto"), (name.clone(), "br"), ("x-a", "1")]
         provide { http.Client.Stub(stub_stream(good_end(), 0, 200, headers)?) } {
             let (_, failure) = read_all()
             let .Some(e) = failure else { assert false; return }
-            assert e.error == Error.new(.Internal, "response uses unrequested compression gzip")
+            assert e.error == Error.new(.Internal, "response uses unrequested compression br")
             assert e.headers.get("x-a") == .Some("1")
         }
     }
