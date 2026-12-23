@@ -2,7 +2,7 @@ namespace protoc_gen
 
 priv const OTHER: str = "syntax = \"proto3\";\npackage other;\nmessage Resp { uint64 n = 1; }\n"
 
-priv fn answer(move request: plugin.CodeGeneratorRequest) -> plugin.CodeGeneratorResponse {
+priv fn answer(move request: protoc_gen.plugin.CodeGeneratorRequest) -> protoc_gen.plugin.CodeGeneratorResponse {
     respond(move request, { r => .Ok([Output { path: "${r.asked.len()}.txt", content: header("x", r.asked[0]) }]) })
 }
 

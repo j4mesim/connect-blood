@@ -86,6 +86,15 @@ consumer() {
 		    include_imports: true
 		    include_wkt: true
 	END
+	cat >"$folder/app/src/plugin_tests.blood" <<-END
+		/// Plugins in other repositories build on protoc_gen.
+		namespace example
+
+		test "a plugin can be written outside connect-blood" {
+		    let request = protoc_gen.plugin.CodeGeneratorRequest { parameter: "fast" }
+		    assert (try protoc_gen.read_request(move request)) is .Err(_)
+		}
+	END
 	cat >"$folder/app/package.blood" <<-END
 		Package {
 		    name: "example"
@@ -94,6 +103,7 @@ consumer() {
 		    deps: [
 		        Dep { name: "connectrpc", source: .Git { url: "file://$folder/connect-blood", rev: "$(git rev-parse HEAD)", path: "connectrpc" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
 		        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+		        Dep { name: "protoc_gen", source: .Git { url: "file://$folder/connect-blood", rev: "$(git rev-parse HEAD)", path: "plugins/shared" }, caps: [] }
 		        Dep { name: "proto", source: .Blood, caps: [] }
 		    ]
 		    grants: [

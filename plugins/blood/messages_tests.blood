@@ -2,7 +2,7 @@
 namespace protoc_gen_blood
 
 /// The content of the generated file `name`, or why there is none.
-priv fn written(move request: plugin.CodeGeneratorRequest, name: str) -> str {
+priv fn written(move request: protoc_gen.plugin.CodeGeneratorRequest, name: str) -> str {
     match (try protoc_gen.read_request(move request)) {
         .Ok(request) => {
             let files = match (try generate(request)) { .Ok(files) => files, .Err(e) => return e.why }

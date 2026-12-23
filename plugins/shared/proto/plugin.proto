@@ -2,7 +2,8 @@
 // the fields that aren't listed here, so a descriptor passes through whole.
 syntax = "proto3";
 
-package plugin;
+// Inside `protoc_gen`: a Blood package used from another repository can only declare names in its own namespace.
+package protoc_gen.plugin;
 
 message CodeGeneratorRequest {
   repeated string file_to_generate = 1;
