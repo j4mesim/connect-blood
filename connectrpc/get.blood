@@ -33,7 +33,7 @@ priv fn serve_get(
     handler: |mut ServerCall, [u8]| -> Result<Vec<u8>, Error>,
 ) -> http.Response needs { std.sys.Clock } {
     let query = req.query()
-    let codec: Codec = match query_text(query, "encoding") {
+    let codec: Codec = match std.text.ascii_lower_str(query_text(query, "encoding")) {
         "proto" => .Proto,
         "json" => .Json,
         _ => return http.Response.empty(415).with_header("Accept-Post", PROTO_AND_JSON),
@@ -54,8 +54,7 @@ priv fn serve_get(
 
 /// The message in `query`, still compressed.
 priv fn query_message(query: [u8]) -> Vec<u8> fails { Error } {
-    let version = query_text(query, "connect")
-    if !version.is_empty() && version != "v1" { fail Error.new(.InvalidArgument, "the connect parameter must be \"v1\"") }
+    if query_value(query, "connect") is .Some(_) && query_text(query, "connect") != "v1" { fail Error.new(.InvalidArgument, "the connect parameter must be \"v1\"") }
     let .Some(escaped) = query_value(query, "message") else { fail Error.new(.InvalidArgument, "the message parameter is missing") }
     let message = match (try std.enc.percent_decode_form_bytes(escaped)) {
         .Ok(bytes) => bytes,

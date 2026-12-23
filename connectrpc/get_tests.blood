@@ -32,7 +32,7 @@ test "a GET carries its message in the URL" {
         for query in [
             "connect=v1&base64=1&encoding=proto&message=CAM",
             "message=CAM%3D&encoding=proto&base64=1&other=1",
-            "encoding=proto&message=%08%03&message=%08%04",
+            "encoding=Proto&message=%08%03&message=%08%04",
             "&&encoding=pr%6Fto&base64=1&compression=identity&message=CAM=",
         ] {
             let res = get(query)
@@ -42,7 +42,7 @@ test "a GET carries its message in the URL" {
             assert res.header("vary") == .Some("accept-encoding")
             assert res.header("cache-control") == .Some("max-age=60")
         }
-        for query in ["encoding=json&message=%7B%22petId%22%3A3%7D", "encoding=json&message=%7B%22petId%22:+3%7D", "encoding=json&base64=1&message=eyJwZXRJZCI6M30"] {
+        for query in ["encoding=json&message=%7B%22petId%22%3A3%7D", "encoding=json&message=%7B%22petId%22:+3%7D", "encoding=JSON&base64=1&message=eyJwZXRJZCI6M30"] {
             let res = get(query)
             assert res.status == 200
             assert res.content_type == "application/json"
@@ -62,7 +62,9 @@ test "a GET that breaks the protocol says why" {
         }
         assert error_of(get("encoding=proto")) == "400 the message parameter is missing"
         assert error_of(get("encoding=proto&base64=1&message=C")) == "400 the message parameter isn't valid base64"
-        assert error_of(get("encoding=proto&message=&connect=v2")) == "400 the connect parameter must be \"v1\""
+        for version in ["v2", "V1", ""] {
+            assert error_of(get("encoding=proto&message=&connect=${version}")) == "400 the connect parameter must be \"v1\""
+        }
         assert json_code(get("encoding=proto&message=&compression=br")) == .Some(.Unimplemented)
         assert json_code(get("encoding=proto&message=", "connect-timeout-ms: 0\r\n")) == .Some(.DeadlineExceeded)
         assert error_of(get("encoding=json&message=x")).starts_with("400 malformed request message: malformed JSON")

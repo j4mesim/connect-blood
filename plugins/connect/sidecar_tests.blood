@@ -60,11 +60,11 @@ test "a sidecar has its own namespace and uses full type names" {
 
 test "only a method that the schema says is safe, and that takes and answers one message, gets a GET route" {
     let request = protoc_gen.request_for([("sample.proto", PETS), ("other.proto", OTHER)], ["sample.proto"])
-    // 1 is `NO_SIDE_EFFECTS` and 2 is `IDEMPOTENT`. `Watch` answers with a stream.
+    // 1 is `NO_SIDE_EFFECTS` and 2 is `IDEMPOTENT`. The last three stream.
     for f in 0..request.proto_file.len() {
         for s in 0..request.proto_file[f].service.len() {
             for m in 0..request.proto_file[f].service[s].method.len() {
-                let level: i32 = match request.proto_file[f].service[s].method[m].name { "GetURL" | "Watch" => 1, "Match" => 2, _ => 0 }
+                let level: i32 = match request.proto_file[f].service[s].method[m].name { "Match" => 2, _ => 1 }
                 request.proto_file[f].service[s].method[m].options = .Some(plugin.MethodOptions { idempotency_level: level })
             }
         }
