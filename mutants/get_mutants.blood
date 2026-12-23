@@ -36,5 +36,5 @@ priv const GET_MUTANTS: [Mutant; 35] = [
     Mutant { bug: "compares an encoding in a URL case-sensitively", file: "get", from: "std.text.ascii_lower_str(query_text(query, \"encoding\"))", to: "query_text(query, \"encoding\")" },
     Mutant { bug: "takes a message with a broken escape as it is", file: "get", from: ".Err(_) => fail Error.new(.InvalidArgument, \"the message parameter has a broken escape\")", to: ".Err(_) => escaped" },
     Mutant { bug: "takes damaged base64 for an empty message", file: "get", from: ".Err(_) => fail Error.new(.InvalidArgument, \"the message parameter isn't valid base64\")", to: ".Err(_) => []" },
-    Mutant { bug: "takes a parameter with a broken escape for a missing one", file: "get", from: ".Err(_) => escaped }", to: ".Err(_) => [] }" },
+    Mutant { bug: "takes a parameter with a broken escape for a missing one", file: "get", from: ".Err(_) => escaped }", to: ".Err(_) => Vec.new<u8>() }" },
 ]
