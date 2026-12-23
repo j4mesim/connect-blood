@@ -9,3 +9,4 @@
 - A new behaviour gets a test, and a line in `mutants/` that breaks it. Why: a check no test notices can be lost silently.
 - A new protocol feature is switched on in `conformance/config.yaml`. Why: the suite runs only what is listed there.
 - Verify with `bash scripts/check.sh`, and `bash scripts/check.sh mutants` on a clean checkout, as it edits files in place.
+- A new limitation goes in the README's `## Limitations`, near the top, as one short bullet. Why: readers decide by it, so it mustn't be buried.

@@ -2,6 +2,9 @@ name: CI
 
 on:
   pull_request:
+  # The README's badge shows how main is doing.
+  push:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -24,6 +27,8 @@ jobs:
       - run: bash scripts/check.sh
   mutants:
     name: tests notice deliberate bugs
+    # Slow, and the pull request has already run it.
+    if: github.event_name != 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
