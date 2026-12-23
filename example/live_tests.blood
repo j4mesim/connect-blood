@@ -60,7 +60,9 @@ priv layer LiveSite: connectrpc.LiveApp needs { pets.v1.connect.Pets, pets.v1.co
 
     fn handle(mut req: http.Request, mut live: connectrpc.Live) -> http.Response {
         if req.route_pattern() == .Some("/health") { return http.Response.text(200, "ok") }
-        if pets.v1.connect.stream_pets(req, mut live, connectrpc.ServerOptions { max_stream_bytes: BUFFERED }) is .Some(res) { return res }
+        // Compressed, a huge pet would fit in the queue.
+        let options = connectrpc.ServerOptions { max_stream_bytes: BUFFERED, compress_min_bytes: std.u64.MAX }
+        if pets.v1.connect.stream_pets(req, mut live, options) is .Some(res) { return res }
         pets.v1.connect.serve_shop(req) ?? http.Response.status(404)
     }
 }
