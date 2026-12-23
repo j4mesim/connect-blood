@@ -21,8 +21,8 @@ priv layer Conformance: connectrpc.conformance.v1.connect.ConformanceService nee
 
     fn server_stream(mut call: connectrpc.ServerCall, request: connectrpc.conformance.v1.ServerStreamRequest, mut out: connectrpc.conformance.v1.connect.ConformanceServiceServerStreamSender) fails { connectrpc.Error } {
         let echo = to_any("connectrpc.conformance.v1.ServerStreamRequest", connectrpc.conformance.v1.ServerStreamRequest.encode(request))
-        answer_stream(mut call, [echo], request.response_definition, { move payload =>
-            try out.send(connectrpc.conformance.v1.ServerStreamResponse { payload: .Some(payload) })
+        answer_stream(mut call, [echo], request.response_definition, { call, move payload =>
+            try out.send(call, connectrpc.conformance.v1.ServerStreamResponse { payload: .Some(payload) })
         })?
     }
 
@@ -30,8 +30,8 @@ priv layer Conformance: connectrpc.conformance.v1.connect.ConformanceService nee
         let echoes: Vec<google.protobuf.Any> = []
         for r in requests { echoes.push(to_any("connectrpc.conformance.v1.BidiStreamRequest", connectrpc.conformance.v1.BidiStreamRequest.encode(r))) }
         let definition: Option<connectrpc.conformance.v1.StreamResponseDefinition> = if requests.is_empty() { .None } else { requests[0].response_definition.clone() }
-        answer_stream(mut call, echoes, definition, { move payload =>
-            try out.send(connectrpc.conformance.v1.BidiStreamResponse { payload: .Some(payload) })
+        answer_stream(mut call, echoes, definition, { call, move payload =>
+            try out.send(call, connectrpc.conformance.v1.BidiStreamResponse { payload: .Some(payload) })
         })?
     }
 
@@ -53,8 +53,21 @@ priv layer ConformanceApp(options: connectrpc.ServerOptions): http.App needs {
     }
 }
 
-/// Reads the suite's request, says which port was chosen, then serves until killed.
-priv fn run_server() needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } fails {
+priv layer LiveConformanceApp(options: connectrpc.ServerOptions): connectrpc.LiveApp needs {
+    connectrpc.conformance.v1.connect.ConformanceService, std.sys.Clock,
+} {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        let _ = connectrpc.conformance.v1.connect.add_conformance_service_routes(mut b, 0)?
+    }
+
+    fn handle(mut req: http.Request, mut live: connectrpc.Live) -> http.Response {
+        connectrpc.conformance.v1.connect.stream_conformance_service(req, mut live, options) ?? http.Response.status(404)
+    }
+}
+
+/// Reads the suite's request, says which port was chosen, then serves until killed. `live` sends each message as it
+/// is made.
+priv fn run_server(live: bool) needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails {
     std.sys.IoError, proto.Error, http.RouteConflict,
 } {
     let input = std.bytes.Bytes.new()
@@ -62,14 +75,33 @@ priv fn run_server() needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.C
     let request = connectrpc.conformance.v1.ServerCompatRequest.decode(message, proto.Options {})?
     let limit = request.message_receive_limit.to_u64()
     let options = if limit == 0 { connectrpc.ServerOptions {} } else { connectrpc.ServerOptions { max_request_bytes: limit } }
+    let config = http.Config { max_body: 16_777_216 }
+    if live {
+        let (server, handle) = http.BoundServer.bind(http.ServerConfig { config })?
+        defer handle.release()
+        let port = server.port()
+        let said: Result<(), std.sys.IoError> = try say_port(port)
+        match said {
+            .Ok(_) => (),
+            .Err(e) => {
+                server.close()
+                fail e
+            },
+        }
+        provide { Conformance, LiveConformanceApp(options) } { connectrpc.serve_live(server, handle)? }
+        return
+    }
     let listener = http.listen(0)?
     defer std.sys.Net.close_quiet(move listener)
     let port = std.sys.Net.local_port(listener)?
-    write_message(connectrpc.conformance.v1.ServerCompatResponse.encode(connectrpc.conformance.v1.ServerCompatResponse { host: "127.0.0.1", port: port.to_u32() }))?
+    say_port(port)?
     provide { Conformance, ConformanceApp(options) } {
-        let config = http.Config { max_body: 16_777_216 }
         http.serve_on(listener, http.ServeOptions { config }, { _ => .Continue })?
     }
+}
+
+priv fn say_port(port: u16) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    write_message(connectrpc.conformance.v1.ServerCompatResponse.encode(connectrpc.conformance.v1.ServerCompatResponse { host: "127.0.0.1", port: port.to_u32() }))?
 }
 
 /// Answers as the request's own `definition` asks, echoing what arrived.
@@ -98,7 +130,7 @@ priv fn answer_stream(
     mut call: connectrpc.ServerCall,
     requests: [google.protobuf.Any],
     definition: Option<connectrpc.conformance.v1.StreamResponseDefinition>,
-    send: |move connectrpc.conformance.v1.ConformancePayload| -> Result<(), connectrpc.Error>,
+    send: |connectrpc.ServerCall, move connectrpc.conformance.v1.ConformancePayload| -> Result<(), connectrpc.Error>,
 ) needs { std.sys.Clock } fails { connectrpc.Error } {
     let .Some(d) = definition else { return }
     add_headers(mut call.response_headers, d.response_headers)
@@ -107,7 +139,7 @@ priv fn answer_stream(
     for data in d.response_data {
         wait(call, d.response_delay_ms.to_u64())
         call.check_deadline()?
-        send(connectrpc.conformance.v1.ConformancePayload { data: data.clone(), request_info: info.clone() })?
+        send(call, connectrpc.conformance.v1.ConformancePayload { data: data.clone(), request_info: info.clone() })?
         info = .None
     }
     if d.error is .Some(e) { fail to_error(e, info) }

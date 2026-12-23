@@ -53,8 +53,8 @@ fuzz() { blood test connectrpc/ -k fuzz --release --seeds 0:2000; }
 
 suite() {
 	local mode
-	for mode in server client; do
-		connectconformance --conf conformance/config.yaml --mode "$mode" -- "$1" "$mode"
+	for mode in server live-server client; do
+		connectconformance --conf conformance/config.yaml --mode "${mode#live-}" -- "$1" "$mode"
 	done
 }
 
@@ -73,7 +73,7 @@ consumer() {
 	git clone -q "$root" "$folder/connect-blood"
 	mkdir -p "$folder/app/src"
 	cp -R example/proto example/buf.yaml "$folder/app"
-	cp example/example_tests.blood "$folder/app/src"
+	cp example/*_tests.blood "$folder/app/src"
 	cat >"$folder/app/buf.gen.yaml" <<-END
 		version: v2
 		plugins:

@@ -20,13 +20,13 @@ priv const PINGER_JSON_VALUES: [connectrpc.json.EnumValue; 0] = [
 
 /// The server side of `message.v1.Pinger`: provide a layer of it, and answer its routes with
 /// [[serve_pinger]].
-pub service Pinger {
+pub shareable service Pinger {
     fn watch(mut call: connectrpc.ServerCall, request: message.v1.Ping, mut out: PingerWatchSender) fails { connectrpc.Error }
 }
 
 /// Adds `message.v1.Pinger`'s routes, numbered from `first_id`, and returns the next free id.
 pub fn add_pinger_routes(mut b: http.RouterBuilder, first_id: u32) -> u32 fails { http.RouteConflict } {
-    b.add(.Post, "/message.v1.Pinger/Watch", first_id + 0)?
+    b.add_with_plan(.Post, "/message.v1.Pinger/Watch", first_id + 0, .Worker {})?
     first_id + 1
 }
 
@@ -36,24 +36,32 @@ pub fn serve_pinger(
     req: http.Request,
     options: connectrpc.ServerOptions = connectrpc.ServerOptions {},
 ) -> std.Option<http.Response> needs { Pinger, std.sys.Clock } {
+    let live = connectrpc.Live.buffered()
+    let reply = stream_pinger(req, mut live, options)
+    live.release()
+    reply
+}
+
+/// [[serve_pinger]] for a `connectrpc.LiveApp`: each message is sent as its handler makes it.
+pub fn stream_pinger(
+    req: http.Request,
+    mut live: connectrpc.Live,
+    options: connectrpc.ServerOptions = connectrpc.ServerOptions {},
+) -> std.Option<http.Response> needs { Pinger, std.sys.Clock } {
     let .Some(route) = req.route_pattern() else { return .None }
     if route.ends_with("/message.v1.Pinger/Watch") {
         let messages = connectrpc.Messages { schema: connectrpc.json.Schema { messages: PINGER_JSON_MESSAGES, fields: PINGER_JSON_FIELDS, enums: PINGER_JSON_ENUMS, values: PINGER_JSON_VALUES }, input: 0, output: 0 }
-        return .Some(connectrpc.serve_stream(req, options, messages, .One, { mut call, requests, move out => answer_pinger_watch(mut call, requests, move out) }))
+        return .Some(connectrpc.serve_live_stream(req, mut live, options, messages, .One, { mut call, requests, move out => answer_pinger_watch(mut call, requests, move out) }))
     }
     .None
 }
 
 /// Where `message.v1.Pinger/Watch` sends its answers.
-pub struct PingerWatchSender { priv out: connectrpc.Sender, priv live: std.Option<connectrpc.LiveRef> = .None }
+pub struct PingerWatchSender { priv out: connectrpc.Sender }
 
-pub fn PingerWatchSender.send(mut sender: PingerWatchSender, message_: message.v1.Ping) fails { connectrpc.Error } {
+pub fn PingerWatchSender.send(mut sender: PingerWatchSender, call: connectrpc.ServerCall, message_: message.v1.Ping) fails { connectrpc.Error } {
     let messages = connectrpc.Messages { schema: connectrpc.json.Schema { messages: PINGER_JSON_MESSAGES, fields: PINGER_JSON_FIELDS, enums: PINGER_JSON_ENUMS, values: PINGER_JSON_VALUES }, input: 0, output: 0 }
-    if sender.live is .Some(ref) {
-        connectrpc.LiveHub.send(ref.hub, ref.id, messages, message.v1.Ping.encode(message_))?
-    } else {
-        sender.out.send(messages, message.v1.Ping.encode(message_))?
-    }
+    sender.out.send(call, messages, message.v1.Ping.encode(message_))?
 }
 
 priv fn answer_pinger_watch(mut call: connectrpc.ServerCall, requests: [std.Vec<u8>], move out: connectrpc.Sender) -> (connectrpc.Sender, std.Result<(), connectrpc.Error>) needs { Pinger } {
@@ -63,7 +71,7 @@ priv fn answer_pinger_watch(mut call: connectrpc.ServerCall, requests: [std.Vec<
         Pinger.watch(mut call, decoded, mut sender)?
         .Ok(())
     } catch { e => .Err(e) }
-    let PingerWatchSender { out: out, .. } = move sender
+    let PingerWatchSender { out: out } = move sender
     (move out, result)
 }
 
@@ -92,93 +100,4 @@ pub fn PingerClient.watch(
 ) -> PingerWatchStream needs { http.Client } fails { connectrpc.CallFailure } {
     let messages = connectrpc.Messages { schema: connectrpc.json.Schema { messages: PINGER_JSON_MESSAGES, fields: PINGER_JSON_FIELDS, enums: PINGER_JSON_ENUMS, values: PINGER_JSON_VALUES }, input: 0, output: 0 }
     PingerWatchStream { replies: connectrpc.open_stream(client.base_url, "message.v1.Pinger/Watch", messages, [message.v1.Ping.encode(request)], options)? }
-}
-
-/// What the live server's workers run.
-pub enum LiveJobPing {
-    PingerWatch { id: u64, call: connectrpc.ServerCall, requests: std.Vec<std.Vec<u8>> },
-}
-
-/// Serves every service in `message/v1/ping.proto` live over `http.Exchange`.
-pub layer LivePing(handle: http.ServerHandle, hub: connectrpc.LiveHub, jobs: std.sync.Channel<LiveJobPing>, options: connectrpc.ServerOptions): http.Exchange needs { Pinger, std.sys.Clock } {
-    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
-        b.add(.Post, "/message.v1.Pinger/Watch", 0)?
-    }
-
-    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
-        if meta.route_id == 0 {
-            let prepared = connectrpc.prepare_stream(req, options, connectrpc.Messages { schema: connectrpc.json.Schema { messages: PINGER_JSON_MESSAGES, fields: PINGER_JSON_FIELDS, enums: PINGER_JSON_ENUMS, values: PINGER_JSON_VALUES }, input: 0, output: 0 }, .One)
-            let ready = match move prepared {
-                .Ok(ready) => ready,
-                .Err(refused) => return .Reply(refused),
-            }
-            let id = meta.request_id
-            let codec = ready.codec
-            connectrpc.LiveHub.open(hub, id, codec, options.max_stream_bytes)
-            let job = LiveJobPing.PingerWatch { id: id, call: ready.call, requests: ready.requests }
-            match jobs.try_send(move job) {
-                .Ok(_) => (),
-                .Err(refused) => {
-                    let _ = match move refused { .Full { item } => move item, .Closed { item } => move item }
-                    connectrpc.LiveHub.close_stream(hub, id)
-                    return .Reply(http.Response.status(503))
-                },
-            }
-            return .Pull { head: connectrpc.live_head(codec), flight: http.FlightId.new(id) }
-        }
-        if serve_pinger(req, options) is .Some(ready) { return .Reply(ready) }
-        .Reply(http.Response.status(404))
-    }
-
-    fn pull(meta: http.RequestMeta, _flight: http.FlightId, mut body: std.bytes.Bytes) -> http.PullStep {
-        connectrpc.LiveHub.pull(hub, meta.request_id, mut body)
-    }
-
-    fn on_close(meta: http.RequestMeta, _reason: http.StreamCloseReason) {
-        connectrpc.LiveHub.close_stream(hub, meta.request_id)
-    }
-}
-
-/// Runs one live job at a time until its channel closes.
-priv fn work_live_ping(jobs: std.sync.Channel<LiveJobPing>, hub: connectrpc.LiveHub) needs { Pinger, std.sys.Clock } {
-    loop {
-        let next: std.Option<LiveJobPing> = (try jobs.recv()).ok()
-        let .Some(job) = move next else { break }
-        match move job {
-            LiveJobPing.PingerWatch { id: id, call: call, requests: requests } => {
-                let sender = PingerWatchSender { out: connectrpc.Sender.buffered(.Proto, 0u64), live: .Some(connectrpc.LiveRef.new(hub, id)) }
-                let result: std.Result<(), connectrpc.Error> = try {
-                    let decoded = connectrpc.decode_request(requests[0], { bytes, limits => try message.v1.Ping.decode(bytes, limits) })?
-                    Pinger.watch(mut call, decoded, mut sender)?
-                    .Ok(())
-                } catch { e => .Err(e) }
-                let outcome: std.Result<(), connectrpc.Error> = match move result { .Ok(_) => try call.check_deadline(), .Err(e) => .Err(e.clone()) }
-                let error: std.Option<connectrpc.Error> = match move outcome { .Ok(_) => .None, .Err(e) => .Some(e.clone()) }
-                let PingerWatchSender { live: live, .. } = move sender
-                if live is .Some(ref) { connectrpc.LiveHub.finish(ref.hub, ref.id, move error, call.response_trailers.clone()) }
-            },
-        }
-    }
-}
-
-/// Runs `LivePing` on `server` with `count` handler workers (default 4).
-pub fn run_live_ping(move server: http.BoundServer, handle: http.ServerHandle, options: connectrpc.ServerOptions = connectrpc.ServerOptions {}, count: u64 = 4u64) needs { Pinger, std.tasks.Tasks, std.sys.Clock, http.Ticker, http.SseHub, http.WorkerLane, http.PipeLane, std.sys.Net, std.sys.Poll } fails { std.sys.IoError, http.RouteConflict } {
-    let hub = connectrpc.LiveHub.new(handle)
-    defer connectrpc.LiveHub.close(move hub)
-    let jobs = std.sync.Channel.new<LiveJobPing>(8u64)
-    defer std.sync.Channel.close_drain<LiveJobPing>(move jobs, |move item: LiveJobPing| -> () { let _ = move item })
-    scope {
-        let tasks: std.Vec<std.tasks.Task<(), std.tasks.NoError>> = std.Vec.new_linear()
-        let actual = if count == 0u64 { 1u64 } else { count }
-        for worker in 0..actual {
-            tasks.push_linear(fork { work_live_ping(jobs, hub) })
-        }
-        defer {
-            std.sync.Channel.close(jobs)
-            std.Vec.drain_with<std.tasks.Task<(), std.tasks.NoError>>(move tasks, |move t: std.tasks.Task<(), std.tasks.NoError>| -> () { let _ = std.tasks.Task.join_ok(move t) })
-        }
-        provide { LivePing(handle, hub, jobs, options) } {
-            server.run()?
-        }
-    }
 }

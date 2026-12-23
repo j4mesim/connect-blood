@@ -43,7 +43,7 @@ priv const PETS_JSON_VALUES: [connectrpc.json.EnumValue; 4] = [
 
 /// The server side of `pets.v1.Pets`: provide a layer of it, and answer its routes with
 /// [[serve_pets]].
-pub service Pets {
+pub shareable service Pets {
     fn get_pet(mut call: connectrpc.ServerCall, request: pets.v1.GetPetRequest) -> pets.v1.Pet fails { connectrpc.Error }
     fn r#match(mut call: connectrpc.ServerCall, request: pets.v1.MatchRequest) -> pets.v1.GetPetRequest fails { connectrpc.Error }
     fn watch_pets(mut call: connectrpc.ServerCall, request: pets.v1.GetPetRequest, mut out: PetsWatchPetsSender) fails { connectrpc.Error }
@@ -51,9 +51,9 @@ pub service Pets {
 
 /// Adds `pets.v1.Pets`'s routes, numbered from `first_id`, and returns the next free id.
 pub fn add_pets_routes(mut b: http.RouterBuilder, first_id: u32) -> u32 fails { http.RouteConflict } {
-    b.add(.Post, "/pets.v1.Pets/GetPet", first_id + 0)?
-    b.add(.Post, "/pets.v1.Pets/Match", first_id + 1)?
-    b.add(.Post, "/pets.v1.Pets/WatchPets", first_id + 2)?
+    b.add_with_plan(.Post, "/pets.v1.Pets/GetPet", first_id + 0, .Worker {})?
+    b.add_with_plan(.Post, "/pets.v1.Pets/Match", first_id + 1, .Worker {})?
+    b.add_with_plan(.Post, "/pets.v1.Pets/WatchPets", first_id + 2, .Worker {})?
     first_id + 3
 }
 
@@ -61,6 +61,18 @@ pub fn add_pets_routes(mut b: http.RouterBuilder, first_id: u32) -> u32 fails { 
 /// `None` means it matched something else, or nothing.
 pub fn serve_pets(
     req: http.Request,
+    options: connectrpc.ServerOptions = connectrpc.ServerOptions {},
+) -> std.Option<http.Response> needs { Pets, std.sys.Clock } {
+    let live = connectrpc.Live.buffered()
+    let reply = stream_pets(req, mut live, options)
+    live.release()
+    reply
+}
+
+/// [[serve_pets]] for a `connectrpc.LiveApp`: each message is sent as its handler makes it.
+pub fn stream_pets(
+    req: http.Request,
+    mut live: connectrpc.Live,
     options: connectrpc.ServerOptions = connectrpc.ServerOptions {},
 ) -> std.Option<http.Response> needs { Pets, std.sys.Clock } {
     let .Some(route) = req.route_pattern() else { return .None }
@@ -74,7 +86,7 @@ pub fn serve_pets(
     }
     if route.ends_with("/pets.v1.Pets/WatchPets") {
         let messages = connectrpc.Messages { schema: connectrpc.json.Schema { messages: PETS_JSON_MESSAGES, fields: PETS_JSON_FIELDS, enums: PETS_JSON_ENUMS, values: PETS_JSON_VALUES }, input: 2, output: 4 }
-        return .Some(connectrpc.serve_stream(req, options, messages, .One, { mut call, requests, move out => answer_pets_watch_pets(mut call, requests, move out) }))
+        return .Some(connectrpc.serve_live_stream(req, mut live, options, messages, .One, { mut call, requests, move out => answer_pets_watch_pets(mut call, requests, move out) }))
     }
     .None
 }
@@ -90,15 +102,11 @@ priv fn answer_pets_match(mut call: connectrpc.ServerCall, body: [u8]) -> std.Ve
 }
 
 /// Where `pets.v1.Pets/WatchPets` sends its answers.
-pub struct PetsWatchPetsSender { priv out: connectrpc.Sender, priv live: std.Option<connectrpc.LiveRef> = .None }
+pub struct PetsWatchPetsSender { priv out: connectrpc.Sender }
 
-pub fn PetsWatchPetsSender.send(mut sender: PetsWatchPetsSender, message: pets.v1.Pet) fails { connectrpc.Error } {
+pub fn PetsWatchPetsSender.send(mut sender: PetsWatchPetsSender, call: connectrpc.ServerCall, message: pets.v1.Pet) fails { connectrpc.Error } {
     let messages = connectrpc.Messages { schema: connectrpc.json.Schema { messages: PETS_JSON_MESSAGES, fields: PETS_JSON_FIELDS, enums: PETS_JSON_ENUMS, values: PETS_JSON_VALUES }, input: 2, output: 4 }
-    if sender.live is .Some(ref) {
-        connectrpc.LiveHub.send(ref.hub, ref.id, messages, pets.v1.Pet.encode(message))?
-    } else {
-        sender.out.send(messages, pets.v1.Pet.encode(message))?
-    }
+    sender.out.send(call, messages, pets.v1.Pet.encode(message))?
 }
 
 priv fn answer_pets_watch_pets(mut call: connectrpc.ServerCall, requests: [std.Vec<u8>], move out: connectrpc.Sender) -> (connectrpc.Sender, std.Result<(), connectrpc.Error>) needs { Pets } {
@@ -108,7 +116,7 @@ priv fn answer_pets_watch_pets(mut call: connectrpc.ServerCall, requests: [std.V
         Pets.watch_pets(mut call, decoded, mut sender)?
         .Ok(())
     } catch { e => .Err(e) }
-    let PetsWatchPetsSender { out: out, .. } = move sender
+    let PetsWatchPetsSender { out: out } = move sender
     (move out, result)
 }
 
@@ -161,13 +169,13 @@ pub fn PetsClient.watch_pets(
 
 /// The server side of `pets.v1.Shop`: provide a layer of it, and answer its routes with
 /// [[serve_shop]].
-pub service Shop {
+pub shareable service Shop {
     fn price_of(mut call: connectrpc.ServerCall, request: pets.v1.Pet) -> money.Price fails { connectrpc.Error }
 }
 
 /// Adds `pets.v1.Shop`'s routes, numbered from `first_id`, and returns the next free id.
 pub fn add_shop_routes(mut b: http.RouterBuilder, first_id: u32) -> u32 fails { http.RouteConflict } {
-    b.add(.Post, "/pets.v1.Shop/PriceOf", first_id + 0)?
+    b.add_with_plan(.Post, "/pets.v1.Shop/PriceOf", first_id + 0, .Worker {})?
     first_id + 1
 }
 
@@ -201,97 +209,4 @@ pub fn ShopClient.price_of(
     let messages = connectrpc.Messages { schema: connectrpc.json.Schema { messages: PETS_JSON_MESSAGES, fields: PETS_JSON_FIELDS, enums: PETS_JSON_ENUMS, values: PETS_JSON_VALUES }, input: 4, output: 1 }
     let reply = connectrpc.call_method(client.base_url, "pets.v1.Shop/PriceOf", messages, pets.v1.Pet.encode(request), options)?
     connectrpc.decode_reply(move reply, { bytes, limits => try money.Price.decode(bytes, limits) })?
-}
-
-/// What the live server's workers run.
-pub enum LiveJobPets {
-    PetsWatchPets { id: u64, call: connectrpc.ServerCall, requests: std.Vec<std.Vec<u8>> },
-}
-
-/// Serves every service in `pets/v1/pets.proto` live over `http.Exchange`.
-pub layer LivePets(handle: http.ServerHandle, hub: connectrpc.LiveHub, jobs: std.sync.Channel<LiveJobPets>, options: connectrpc.ServerOptions): http.Exchange needs { Pets, Shop, std.sys.Clock } {
-    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
-        b.add(.Post, "/pets.v1.Pets/GetPet", 0)?
-        b.add(.Post, "/pets.v1.Pets/Match", 1)?
-        b.add(.Post, "/pets.v1.Pets/WatchPets", 2)?
-        b.add(.Post, "/pets.v1.Shop/PriceOf", 3)?
-    }
-
-    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
-        if meta.route_id == 2 {
-            let prepared = connectrpc.prepare_stream(req, options, connectrpc.Messages { schema: connectrpc.json.Schema { messages: PETS_JSON_MESSAGES, fields: PETS_JSON_FIELDS, enums: PETS_JSON_ENUMS, values: PETS_JSON_VALUES }, input: 2, output: 4 }, .One)
-            let ready = match move prepared {
-                .Ok(ready) => ready,
-                .Err(refused) => return .Reply(refused),
-            }
-            let id = meta.request_id
-            let codec = ready.codec
-            connectrpc.LiveHub.open(hub, id, codec, options.max_stream_bytes)
-            let job = LiveJobPets.PetsWatchPets { id: id, call: ready.call, requests: ready.requests }
-            match jobs.try_send(move job) {
-                .Ok(_) => (),
-                .Err(refused) => {
-                    let _ = match move refused { .Full { item } => move item, .Closed { item } => move item }
-                    connectrpc.LiveHub.close_stream(hub, id)
-                    return .Reply(http.Response.status(503))
-                },
-            }
-            return .Pull { head: connectrpc.live_head(codec), flight: http.FlightId.new(id) }
-        }
-        if serve_pets(req, options) is .Some(ready) { return .Reply(ready) }
-        if serve_shop(req, options) is .Some(ready) { return .Reply(ready) }
-        .Reply(http.Response.status(404))
-    }
-
-    fn pull(meta: http.RequestMeta, _flight: http.FlightId, mut body: std.bytes.Bytes) -> http.PullStep {
-        connectrpc.LiveHub.pull(hub, meta.request_id, mut body)
-    }
-
-    fn on_close(meta: http.RequestMeta, _reason: http.StreamCloseReason) {
-        connectrpc.LiveHub.close_stream(hub, meta.request_id)
-    }
-}
-
-/// Runs one live job at a time until its channel closes.
-priv fn work_live_pets(jobs: std.sync.Channel<LiveJobPets>, hub: connectrpc.LiveHub) needs { Pets, Shop, std.sys.Clock } {
-    loop {
-        let next: std.Option<LiveJobPets> = (try jobs.recv()).ok()
-        let .Some(job) = move next else { break }
-        match move job {
-            LiveJobPets.PetsWatchPets { id: id, call: call, requests: requests } => {
-                let sender = PetsWatchPetsSender { out: connectrpc.Sender.buffered(.Proto, 0u64), live: .Some(connectrpc.LiveRef.new(hub, id)) }
-                let result: std.Result<(), connectrpc.Error> = try {
-                    let decoded = connectrpc.decode_request(requests[0], { bytes, limits => try pets.v1.GetPetRequest.decode(bytes, limits) })?
-                    Pets.watch_pets(mut call, decoded, mut sender)?
-                    .Ok(())
-                } catch { e => .Err(e) }
-                let outcome: std.Result<(), connectrpc.Error> = match move result { .Ok(_) => try call.check_deadline(), .Err(e) => .Err(e.clone()) }
-                let error: std.Option<connectrpc.Error> = match move outcome { .Ok(_) => .None, .Err(e) => .Some(e.clone()) }
-                let PetsWatchPetsSender { live: live, .. } = move sender
-                if live is .Some(ref) { connectrpc.LiveHub.finish(ref.hub, ref.id, move error, call.response_trailers.clone()) }
-            },
-        }
-    }
-}
-
-/// Runs `LivePets` on `server` with `count` handler workers (default 4).
-pub fn run_live_pets(move server: http.BoundServer, handle: http.ServerHandle, options: connectrpc.ServerOptions = connectrpc.ServerOptions {}, count: u64 = 4u64) needs { Pets, Shop, std.tasks.Tasks, std.sys.Clock, http.Ticker, http.SseHub, http.WorkerLane, http.PipeLane, std.sys.Net, std.sys.Poll } fails { std.sys.IoError, http.RouteConflict } {
-    let hub = connectrpc.LiveHub.new(handle)
-    defer connectrpc.LiveHub.close(move hub)
-    let jobs = std.sync.Channel.new<LiveJobPets>(8u64)
-    defer std.sync.Channel.close_drain<LiveJobPets>(move jobs, |move item: LiveJobPets| -> () { let _ = move item })
-    scope {
-        let tasks: std.Vec<std.tasks.Task<(), std.tasks.NoError>> = std.Vec.new_linear()
-        let actual = if count == 0u64 { 1u64 } else { count }
-        for worker in 0..actual {
-            tasks.push_linear(fork { work_live_pets(jobs, hub) })
-        }
-        defer {
-            std.sync.Channel.close(jobs)
-            std.Vec.drain_with<std.tasks.Task<(), std.tasks.NoError>>(move tasks, |move t: std.tasks.Task<(), std.tasks.NoError>| -> () { let _ = std.tasks.Task.join_ok(move t) })
-        }
-        provide { LivePets(handle, hub, jobs, options) } {
-            server.run()?
-        }
-    }
 }

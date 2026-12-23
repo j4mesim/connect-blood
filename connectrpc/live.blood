@@ -1,204 +1,387 @@
-/// Live streaming responses over `http.Exchange`: a worker sends each message as it is made, and the
-/// reactor pulls the framed bytes from a bounded channel when a `ServerHandle.wake()` says more arrived.
+/// A server that sends each streamed message as its handler makes it. Every call runs on a worker task, so a handler
+/// may block, and the thread that owns the sockets only moves bytes: a worker puts them in a stream's small queue, and
+/// that thread takes them out as fast as the client reads.
 namespace connectrpc
 
-/// How many frames one live stream may queue before `Sender.send` waits for the reactor.
-priv const LIVE_QUEUE: u64 = 4
-
-/// The shared state of one live server. Its table lives behind a mutex so the reactor's `pull`/
-/// `on_close` and the handler can reach the same streams from different tasks.
-pub struct LiveHub {
-    priv table: std.sync.Shared<std.sync.Mutex<LiveTable>>,
-    priv wake: http.ServerHandle,
+/// The routes of a live server and how to answer them, like `http.App`. Several calls run at once.
+pub shareable service LiveApp {
+    /// Adds the generated services' routes, and any others. Only a route with `http.BodyPlan.Worker`, which the
+    /// generated ones have, runs on a worker; the rest hold up every other connection while they run.
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict };
+    /// Answers one request that matched a route. Pass `live` on to the generated `stream_` functions.
+    fn handle(mut req: http.Request, mut live: Live) -> http.Response;
 }
 
-/// One open stream: the reactor receives from `chunks`, and the handler sends through `sink` while
-/// it is checked out of the table.
+/// How [[serve_live]] shares its work out.
+@derive(Copy)
+pub struct LiveOptions {
+    /// How many calls run at once, each open stream among them. At most `http.WorkerPool.max_workers()` do.
+    pub workers: u64 = 16,
+    /// How many more may wait for a worker. Past it, a call is answered with a plain 503.
+    pub waiting: u64 = 64,
+}
+
+/// A call's way to its client. It has a `job` until something is sent, and a `sink` from then on.
+pub struct Live {
+    priv hub: Option<LiveHub> = .None,
+    priv id: u64 = 0,
+    priv job: Option<http.OffloadJob<http.Outcome>> = .None,
+    priv sink: Option<std.sync.Sink<Vec<u8>>> = .None,
+}
+
+/// What the workers and the thread that owns the sockets share.
+priv struct LiveHub {
+    state: std.sync.Shared<std.sync.Mutex<LiveState>>,
+    wake: http.ServerHandle,
+}
+
+priv struct LiveState {
+    /// The calls whose clients are still there.
+    streams: Vec<LiveStream>,
+    max_in_flight: u64,
+    /// Where answers go, once the server has claimed the workers.
+    reactor: Option<u64> = .None,
+    done: Option<http.OffloadQueue<http.Outcome>> = .None,
+}
+
+/// `chunks` is set once the call streams.
 priv struct LiveStream {
     id: u64,
-    codec: Codec,
-    limit: u64,
-    sent: u64 = 0,
-    chunks: std.sync.Channel<std.Vec<u8>>,
-    sink: Option<std.sync.Sink<std.Vec<u8>>>,
+    chunks: Option<std.sync.Channel<Vec<u8>>>,
 }
 
-priv struct LiveTable {
-    streams: std.Vec<LiveStream>,
+priv struct LiveWork {
+    id: u64,
+    job: http.OffloadJob<http.Outcome>,
+    req: http.Request,
 }
 
-/// A sender's reference to one live stream in a [[LiveHub]].
-pub struct LiveRef {
-    pub hub: view LiveHub,
-    pub id: u64,
-}
+/// How many chunks a stream may queue before a send waits for the client.
+priv const LIVE_QUEUE: u64 = 4
 
-/// A reference to `id` in `hub`.
-pub fn LiveRef.new(hub: view LiveHub, id: u64) -> LiveRef from { hub } {
-    LiveRef { hub, id }
-}
+/// The most bytes in a chunk. The HTTP server drops a connection that is given 256 KiB at once.
+priv const LIVE_CHUNK: u64 = 65_536
 
-priv fn find_stream(all: [LiveStream], id: u64) -> Option<u64> {
-    for i in 0..all.len() {
-        if all[i].id == id { return .Some(i) }
+/// The largest answer that isn't a stream. The handler's own memory is the limit.
+priv const LIVE_REPLY: u64 = 1_073_741_824
+
+/// Runs `server` until `handle` stops it, answering with [[LiveApp]]. It returns once every handler has, so one that
+/// streams without end must stop when a send fails.
+pub fn serve_live(move server: http.BoundServer, handle: http.ServerHandle, options: LiveOptions = LiveOptions {}) needs {
+    LiveApp, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock,
+} fails { std.sys.IoError, http.RouteConflict } {
+    let workers = std.num.max<u64>(1, std.num.min<u64>(options.workers, http.WorkerPool.max_workers()))
+    let waiting = std.num.max<u64>(1, options.waiting)
+    let state = LiveState { streams: Vec.new_linear<LiveStream>(), max_in_flight: workers + waiting }
+    let hub = LiveHub { state: std.sync.Shared.new_mutex<LiveState>(move state), wake: handle.share() }
+    defer hub.release()
+    let work = std.sync.Shared.new<std.sync.Channel<LiveWork>>(std.sync.Channel.new<LiveWork>(waiting))
+    defer release_work(move work)
+    scope {
+        let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for _ in 0..workers { tasks.push_linear(fork { work_live(hub, work) }) }
+        defer {
+            hub.close_streams()
+            close_work(work)
+            for t in move tasks { std.tasks.Task.join_ok<()>(move t) }
+        }
+        provide { LiveExchange(hub), LiveWorkers(hub, work), http.Ticker.None, http.SseHub.None, http.PipeLane.None } {
+            server.run()?
+        }
     }
-    .None
 }
 
-priv fn close_stream_data(move s: LiveStream) {
-    let LiveStream { id: _, codec: _, limit: _, sent: _, chunks, sink } = move s
-    chunks.release()
-    match move sink {
-        .Some(sk) => sk.release(),
+/// Answers waiting calls until there will be no more.
+priv fn work_live(hub: LiveHub, work: std.sync.Shared<std.sync.Channel<LiveWork>>) needs { LiveApp } {
+    loop {
+        let .Some(next) = next_work(work) else { return }
+        let LiveWork { id, job, req } = move next
+        if !hub.has_stream(id) {
+            job.cancel()
+            continue
+        }
+        let live = Live { hub: .Some(hub.share()), id, job: .Some(move job) }
+        let response = LiveApp.handle(mut req, mut live)
+        live.reply(move response)
+        live.release()
+    }
+}
+
+/// A [[Live]] that can't send an answer in parts, so a stream is answered in one go.
+pub fn Live.buffered() -> Live { Live {} }
+
+/// Ends the call. What it has streamed is complete, and without an answer it gets none.
+pub fn Live.release(move live: Live) {
+    let Live { hub, id: _, job, sink } = move live
+    match move job { .Some(j) => j.cancel(), .None => () }
+    match move sink { .Some(s) => s.release(), .None => () }
+    match move hub {
+        .Some(h) => {
+            h.wake.wake()
+            h.release()
+        },
         .None => (),
     }
 }
 
-priv fn close_table(move t: LiveTable) {
-    let LiveTable { streams } = move t
-    for s in move streams { close_stream_data(move s) }
-}
-
-priv fn LiveTable.open(mut t: LiveTable, id: u64, codec: Codec, limit: u64) {
-    let chunks = std.sync.Channel.new<std.Vec<u8>>(LIVE_QUEUE)
-    let sink = chunks.sink()
-    t.streams.push_linear(LiveStream { id, codec, limit, chunks, sink: .Some(sink) })
-}
-
-priv fn LiveTable.close_stream(mut t: LiveTable, id: u64) {
-    let .Some(i) = find_stream(t.streams.view_linear(), id) else { return }
-    match (try t.streams.swap_remove(i)) {
-        .Ok(s) => close_stream_data(move s),
-        .Err(_) => (),
-    }
-}
-
-priv fn LiveTable.info(mut t: LiveTable, id: u64) -> Option<(Codec, u64, u64)> {
-    let .Some(i) = find_stream(t.streams.view_linear(), id) else { return .None }
-    let s = t.streams.view_linear()[i]
-    .Some((s.codec, s.limit, s.sent))
-}
-
-priv fn LiveTable.take_sink(mut t: LiveTable, id: u64) -> Option<std.sync.Sink<std.Vec<u8>>> {
-    let .Some(i) = find_stream(t.streams.view_linear(), id) else { return .None }
-    std.mem.replace<Option<std.sync.Sink<std.Vec<u8>>>>(mut t.streams[i].sink, .None)
-}
-
-priv fn LiveTable.put_sink(mut t: LiveTable, id: u64, move sink: std.sync.Sink<std.Vec<u8>>, size: u64) -> bool {
-    let .Some(i) = find_stream(t.streams.view_linear(), id) else {
-        sink.release()
-        return false
-    }
-    let old = std.mem.replace<Option<std.sync.Sink<std.Vec<u8>>>>(mut t.streams[i].sink, .Some(move sink))
-    match move old {
-        .Some(sk) => sk.release(),
+/// Answers the call with `response`, unless it has streamed.
+priv fn Live.reply(mut live: Live, move response: http.Response) {
+    match live.take_job() {
+        // Refused only once the server has stopped, when nobody is left to answer.
+        .Some(job) => { let _ = job.complete(http.Outcome.Reply(response)) },
         .None => (),
     }
-    t.streams[i].sent += size
-    true
 }
 
-priv fn LiveTable.pull(mut t: LiveTable, id: u64, mut out: std.bytes.Bytes) -> http.PullStep {
-    let .Some(i) = find_stream(t.streams.view_linear(), id) else { return http.PullStep.Abort }
-    match t.streams.view_linear()[i].chunks.try_recv() {
-        .Ok(chunk) => {
-            out.push_bytes(chunk)
-            http.PullStep.More
-        },
-        .Err(.Empty) => http.PullStep.Wait,
-        .Err(.Closed) => {
-            match (try t.streams.swap_remove(i)) {
-                .Ok(s) => close_stream_data(move s),
-                .Err(_) => (),
-            }
-            http.PullStep.Done
-        },
+priv fn Live.take_job(mut live: Live) -> Option<http.OffloadJob<http.Outcome>> {
+    std.mem.replace<Option<http.OffloadJob<http.Outcome>>>(mut live.job, .None)
+}
+
+/// Whether messages can be sent one by one.
+priv fn can_stream(live: Live) -> bool { live.job is .Some(_) || live.sink is .Some(_) }
+
+priv fn has_streamed(live: Live) -> bool { live.sink is .Some(_) }
+
+/// Starts the response with `head`.
+priv fn start_stream(mut live: Live, move head: http.ResponseHead) fails { Error } {
+    let sink: Option<std.sync.Sink<Vec<u8>>> = match live.hub { .Some(hub) => hub.open_stream(live.id), .None => .None }
+    let .Some(open) = move sink else { fail client_gone() }
+    match std.mem.replace<Option<std.sync.Sink<Vec<u8>>>>(mut live.sink, .Some(move open)) { .Some(old) => old.release(), .None => () }
+    match live.take_job() {
+        .Some(job) => { let _ = job.complete(http.Outcome.Pull { head, flight: http.FlightId.new(live.id) }) },
+        .None => (),
     }
 }
 
-/// A live server's shared state, owning a reference to `wake`.
-pub fn LiveHub.new(wake: http.ServerHandle) -> LiveHub {
-    LiveHub {
-        table: std.sync.Shared.new_mutex<LiveTable>(LiveTable { streams: std.Vec.new_linear<LiveStream>() }),
-        wake: http.ServerHandle.share(wake),
+/// Sends `bytes` of the body. It waits while the client is behind, and fails `Canceled` once the client has gone.
+priv fn send_live(live: Live, bytes: [u8]) fails { Error } {
+    let at: u64 = 0
+    while at < bytes.len() {
+        let end = std.num.min<u64>(bytes.len(), at + LIVE_CHUNK)
+        let sent = match live.sink { .Some(sink) => sink.send(bytes[at..end].to_vec()) is .Ok(_), .None => false }
+        if !sent { fail client_gone() }
+        match live.hub { .Some(hub) => hub.wake.wake(), .None => () }
+        at = end
     }
 }
 
-/// Releases the hub and every stream still open.
-pub fn LiveHub.close(move h: LiveHub) {
-    let LiveHub { table, wake } = move h
-    std.sync.Shared.release_mutex_with<LiveTable>(move table, |move t: LiveTable| -> () { close_table(move t) })
+priv fn client_gone() -> Error { Error.new(.Canceled, "the client is gone") }
+
+priv fn LiveHub.share(hub: LiveHub) -> LiveHub {
+    LiveHub { state: std.sync.Shared.share<std.sync.Mutex<LiveState>>(hub.state), wake: hub.wake.share() }
+}
+
+priv fn LiveHub.release(move hub: LiveHub) {
+    let LiveHub { state, wake } = move hub
+    std.sync.Shared.release_mutex_with<LiveState>(move state, |move s: LiveState| {
+        let LiveState { streams, done, .. } = move s
+        for stream in move streams { close_stream(move stream) }
+        close_done(move done)
+    })
     wake.release()
 }
 
-/// Starts tracking `id` as an open stream in `codec`.
-pub fn LiveHub.open(h: view LiveHub, id: u64, codec: Codec, limit: u64) {
-    std.sync.Shared.with_mutex<LiveTable, ()>(h.table, |mut t: LiveTable| -> () { t.open(id, codec, limit) })
+/// Whether the client of call `id` is still there.
+priv fn LiveHub.has_stream(hub: LiveHub, id: u64) -> bool {
+    std.sync.Shared.with_mutex<LiveState, bool>(hub.state, |mut s: LiveState| -> bool { find_stream(s.streams.view_linear(), id) is .Some(_) })
 }
 
-/// Drops `id`: the handler's next send fails and the stream is released.
-pub fn LiveHub.close_stream(h: view LiveHub, id: u64) {
-    std.sync.Shared.with_mutex<LiveTable, ()>(h.table, |mut t: LiveTable| -> () { t.close_stream(id) })
+priv fn LiveHub.add_stream(hub: LiveHub, id: u64) {
+    std.sync.Shared.with_mutex<LiveState, ()>(hub.state, |mut s: LiveState| -> () { s.streams.push_linear(LiveStream { id, chunks: .None }) })
 }
 
-/// Releases a live stream that was never started.
-pub fn LiveHub.cancel_stream(h: view LiveHub, id: u64) {
-    let sink_opt = std.sync.Shared.with_mutex<LiveTable, Option<std.sync.Sink<std.Vec<u8>>>>(h.table, |mut t: LiveTable| -> Option<std.sync.Sink<std.Vec<u8>>> { t.take_sink(id) })
-    match move sink_opt {
-        .Some(sink) => sink.release(),
-        .None => (),
-    }
+/// Gives call `id` a queue and returns the end to fill, unless its client has gone.
+priv fn LiveHub.open_stream(hub: LiveHub, id: u64) -> Option<std.sync.Sink<Vec<u8>>> {
+    std.sync.Shared.with_mutex<LiveState, Option<std.sync.Sink<Vec<u8>>>>(hub.state, |mut s: LiveState| -> Option<std.sync.Sink<Vec<u8>>> {
+        let .Some(i) = find_stream(s.streams.view_linear(), id) else { return .None }
+        let chunks = std.sync.Channel.new<Vec<u8>>(LIVE_QUEUE)
+        let sink = chunks.sink()
+        close_chunks(std.mem.replace<Option<std.sync.Channel<Vec<u8>>>>(mut s.streams[i].chunks, .Some(move chunks)))
+        .Some(move sink)
+    })
 }
 
-/// Sends one message on `id`. It waits while the stream's queue is full, fails `Canceled` once the
-/// client has gone, and fails `ResourceExhausted` past the stream limit.
-pub fn LiveHub.send(h: view LiveHub, id: u64, messages: Messages, message: [u8]) -> Result<(), Error> {
-    let info = std.sync.Shared.with_mutex<LiveTable, Option<(Codec, u64, u64)>>(h.table, |mut t: LiveTable| -> Option<(Codec, u64, u64)> { t.info(id) })
-    let .Some((codec, limit, sent)) = info else { return .Err(Error.new(.Canceled, "the client stopped reading")) }
-    let data = match (try write_response(messages, codec, message)) {
-        .Ok(data) => data,
-        .Err(e) => return .Err(e),
-    }
-    let size = FRAME_HEADER + data.len()
-    if sent + size > limit {
-        return .Err(Error.new(.ResourceExhausted, "the stream is longer than the server can hold"))
-    }
-    let sink_opt = std.sync.Shared.with_mutex<LiveTable, Option<std.sync.Sink<std.Vec<u8>>>>(h.table, |mut t: LiveTable| -> Option<std.sync.Sink<std.Vec<u8>>> { t.take_sink(id) })
-    let .Some(sink) = sink_opt else { return .Err(Error.new(.Canceled, "the client stopped reading")) }
-    let frame: Vec<u8> = []
-    push_frame(mut frame, 0, data)
-    let sent_ok: bool = match sink.send(move frame) {
-        .Ok(_) => true,
-        .Err(_) => false,
-    }
-    let kept = std.sync.Shared.with_mutex<LiveTable, bool>(h.table, |mut t: LiveTable| -> bool { t.put_sink(id, move sink, size) })
-    if !sent_ok || !kept { return .Err(Error.new(.Canceled, "the client stopped reading")) }
-    LiveHub.wake(h)
-    .Ok(())
+/// Forgets call `id`, so that its next send fails, as does one that waits now.
+priv fn LiveHub.remove_stream(hub: LiveHub, id: u64) {
+    std.sync.Shared.with_mutex<LiveState, ()>(hub.state, |mut s: LiveState| -> () {
+        let .Some(i) = find_stream(s.streams.view_linear(), id) else { return }
+        match (try s.streams.swap_remove(i)) {
+            .Ok(stream) => close_stream(move stream),
+            .Err(_) => (),
+        }
+    })
 }
 
-/// Sends the end frame for `id`, releases its sink and wakes the reactor.
-pub fn LiveHub.finish(h: view LiveHub, id: u64, move error: Option<Error>, move trailers: http.ClientHeaders) {
-    let sink_opt = std.sync.Shared.with_mutex<LiveTable, Option<std.sync.Sink<std.Vec<u8>>>>(h.table, |mut t: LiveTable| -> Option<std.sync.Sink<std.Vec<u8>>> { t.take_sink(id) })
-    match move sink_opt {
-        .Some(sink) => {
-            let last: Vec<u8> = []
-            push_end(mut last, move error, move trailers)
-            let _ = sink.send(move last)
-            sink.release()
+/// Forgets every call.
+priv fn LiveHub.close_streams(hub: LiveHub) {
+    std.sync.Shared.with_mutex<LiveState, ()>(hub.state, |mut s: LiveState| -> () {
+        let streams = std.mem.replace<Vec<LiveStream>>(mut s.streams, Vec.new_linear<LiveStream>())
+        for stream in move streams { close_stream(move stream) }
+    })
+}
+
+/// Moves the next chunk of stream `id` into `out`.
+priv fn LiveHub.pull(hub: LiveHub, id: u64, mut out: std.bytes.Bytes) -> http.PullStep {
+    std.sync.Shared.with_mutex<LiveState, http.PullStep>(hub.state, |mut s: LiveState| -> http.PullStep {
+        let .Some(i) = find_stream(s.streams.view_linear(), id) else { return .Abort }
+        match s.streams.view_linear()[i].chunks {
+            .Some(chunks) => match chunks.try_recv() {
+                .Ok(chunk) => {
+                    out.push_bytes(chunk)
+                    .More
+                },
+                .Err(.Empty) => .Wait,
+                .Err(.Closed) => .Done,
+            },
+            .None => .Abort,
+        }
+    })
+}
+
+priv fn find_stream(streams: [LiveStream], id: u64) -> Option<u64> {
+    for i in 0..streams.len() { if streams[i].id == id { return .Some(i) } }
+    .None
+}
+
+priv fn close_stream(move stream: LiveStream) {
+    let LiveStream { id: _, chunks } = move stream
+    close_chunks(move chunks)
+}
+
+priv fn close_chunks(move chunks: Option<std.sync.Channel<Vec<u8>>>) {
+    match move chunks {
+        .Some(c) => {
+            c.close()
+            c.release()
         },
         .None => (),
     }
-    LiveHub.wake(h)
 }
 
-/// Wakes the server reactor so it pulls newly sent frames.
-pub fn LiveHub.wake(h: view LiveHub) {
-    http.ServerHandle.wake(h.wake)
+priv fn close_done(move done: Option<http.OffloadQueue<http.Outcome>>) {
+    match move done { .Some(q) => q.release(), .None => () }
 }
 
-/// One pull step for the reactor: queued frames become `More`, no frame yet is `Wait`, and a closed
-/// stream is `Done`.
-pub fn LiveHub.pull(h: view LiveHub, id: u64, mut out: std.bytes.Bytes) -> http.PullStep {
-    std.sync.Shared.with_mutex<LiveTable, http.PullStep>(h.table, |mut t: LiveTable| -> http.PullStep { t.pull(id, mut out) })
+priv fn next_work(work: std.sync.Shared<std.sync.Channel<LiveWork>>) -> Option<LiveWork> {
+    std.sync.Shared.with<std.sync.Channel<LiveWork>, Option<LiveWork>>(work, |ch: std.sync.Channel<LiveWork>| -> Option<LiveWork> {
+        match (try ch.recv()) { .Ok(next) => .Some(move next), .Err(_) => .None }
+    })
+}
+
+/// Queues `next` for a worker, or gives it back.
+priv fn send_work(work: std.sync.Shared<std.sync.Channel<LiveWork>>, move next: LiveWork) -> Option<LiveWork> {
+    let pending: Option<LiveWork> = .Some(move next)
+    let back = std.sync.Shared.with<std.sync.Channel<LiveWork>, Option<LiveWork>>(work, |ch: std.sync.Channel<LiveWork>| -> Option<LiveWork> {
+        let .Some(w) = std.mem.replace<Option<LiveWork>>(mut pending, .None) else { return .None }
+        match ch.try_send(move w) {
+            .Ok(_) => .None,
+            .Err(.Full { item }) => .Some(move item),
+            .Err(.Closed { item }) => .Some(move item),
+        }
+    })
+    match move pending { .Some(w) => cancel_work(move w), .None => () }
+    back
+}
+
+priv fn cancel_work(move work: LiveWork) {
+    let LiveWork { id: _, job, req: _ } = move work
+    job.cancel()
+}
+
+/// Lets the workers return once they are free.
+priv fn close_work(work: std.sync.Shared<std.sync.Channel<LiveWork>>) {
+    std.sync.Shared.with<std.sync.Channel<LiveWork>, ()>(work, |ch: std.sync.Channel<LiveWork>| { ch.close() })
+}
+
+priv fn release_work(move work: std.sync.Shared<std.sync.Channel<LiveWork>>) {
+    std.sync.Shared.release_with<std.sync.Channel<LiveWork>>(move work, |move ch: std.sync.Channel<LiveWork>| { drop_work(move ch) })
+}
+
+priv fn drop_work(move ch: std.sync.Channel<LiveWork>) {
+    ch.close_drain(|move w: LiveWork| { cancel_work(move w) })
+}
+
+/// Hands calls to the workers, and their answers back to the server.
+priv layer LiveWorkers(hub: LiveHub, work: std.sync.Shared<std.sync.Channel<LiveWork>>): http.WorkerLane {
+    fn is_active() -> bool { true }
+    fn is_closed() -> bool { false }
+    fn max_response_bytes() -> u64 { LIVE_REPLY }
+
+    fn claim_reactor(reactor_id: u64, move wake: http.OffloadWake) -> bool { claim_workers(hub, reactor_id, move wake) }
+
+    fn release_reactor(reactor_id: u64) {
+        close_done(std.sync.Shared.with_mutex<LiveState, Option<http.OffloadQueue<http.Outcome>>>(hub.state, |mut s: LiveState| -> Option<http.OffloadQueue<http.Outcome>> {
+            if s.reactor != .Some(reactor_id) { return .None }
+            s.reactor = .None
+            std.mem.replace<Option<http.OffloadQueue<http.Outcome>>>(mut s.done, .None)
+        }))
+    }
+
+    fn try_submit(_reactor_id: u64, conn: http.ConnId, meta: http.RequestMeta, move req: http.Request, move _body: http.CompletedBody) -> Result<(), (http.Overloaded, http.Request)> {
+        let busy = http.Overloaded { in_flight: 0, max_in_flight: 0, retry_after_secs: .Some(1) }
+        let .Some(job) = start_job(hub, conn) else { return .Err((busy, move req)) }
+        // Before a worker can look for it. `on_close` removes it, also when no worker takes the call.
+        hub.add_stream(meta.request_id)
+        match send_work(work, LiveWork { id: meta.request_id, job, req }) {
+            .None => .Ok(()),
+            .Some(back) => {
+                let LiveWork { id: _, job: unused, req: r } = move back
+                unused.cancel()
+                .Err((busy, move r))
+            },
+        }
+    }
+
+    fn drain_into(_reactor_id: u64, mut out: Vec<http.OffloadResult<http.Outcome>>) -> u64 {
+        std.sync.Shared.with_mutex<LiveState, u64>(hub.state, |mut s: LiveState| -> u64 {
+            match s.done { .Some(q) => q.drain_into(mut out), .None => 0 }
+        })
+    }
+
+    fn in_flight() -> u64 {
+        std.sync.Shared.with_mutex<LiveState, u64>(hub.state, |mut s: LiveState| -> u64 {
+            match s.done { .Some(q) => q.in_flight(), .None => 0 }
+        })
+    }
+}
+
+/// Sends answers to the server that `wake` wakes. Only one may claim the workers.
+priv fn claim_workers(hub: LiveHub, reactor_id: u64, move wake: http.OffloadWake) -> bool {
+    let pending: Option<http.OffloadWake> = .Some(move wake)
+    let claimed = std.sync.Shared.with_mutex<LiveState, bool>(hub.state, |mut s: LiveState| -> bool {
+        if s.reactor is .Some(owner) { return owner == reactor_id }
+        let .Some(w) = std.mem.replace<Option<http.OffloadWake>>(mut pending, .None) else { return false }
+        s.reactor = .Some(reactor_id)
+        let queue = http.OffloadQueue.with_wake<http.Outcome>(http.OffloadOptions { max_in_flight: s.max_in_flight }, move w)
+        close_done(std.mem.replace<Option<http.OffloadQueue<http.Outcome>>>(mut s.done, .Some(move queue)))
+        true
+    })
+    match move pending { .Some(w) => w.release(), .None => () }
+    claimed
+}
+
+priv fn start_job(hub: LiveHub, conn: http.ConnId) -> Option<http.OffloadJob<http.Outcome>> {
+    std.sync.Shared.with_mutex<LiveState, Option<http.OffloadJob<http.Outcome>>>(hub.state, |mut s: LiveState| -> Option<http.OffloadJob<http.Outcome>> {
+        match s.done {
+            .Some(q) => match (try q.try_submit(conn)) { .Ok(job) => .Some(move job), .Err(_) => .None },
+            .None => .None,
+        }
+    })
+}
+
+/// [[LiveApp]] as the HTTP server wants it.
+priv layer LiveExchange(hub: LiveHub): http.Exchange needs { LiveApp } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { LiveApp.routes(mut b)? }
+
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if http.unmatched_response(req) is .Some(response) { return .Reply(response) }
+        let live = Live.buffered()
+        let response = LiveApp.handle(mut req, mut live)
+        live.release()
+        .Reply(response)
+    }
+
+    fn pull(_meta: http.RequestMeta, flight: http.FlightId, mut out: std.bytes.Bytes) -> http.PullStep { hub.pull(flight.raw(), mut out) }
+
+    fn on_close(meta: http.RequestMeta, _reason: http.StreamCloseReason) { hub.remove_stream(meta.request_id) }
 }

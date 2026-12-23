@@ -1,7 +1,7 @@
 /// Bugs in streaming calls. See [[Mutant]].
 namespace mutants
 
-priv const STREAM_MUTANTS: [Mutant; 59] = [
+priv const STREAM_MUTANTS: [Mutant; 66] = [
     Mutant { bug: "writes a frame's length in the wrong byte order", file: "envelope", from: "out.push_u32_be(", to: "out.push_u32_le(" },
     Mutant { bug: "writes a repeated trailer twice", file: "envelope", from: "if seen { continue }", to: "" },
     Mutant { bug: "splits a trailer by the case of its name", file: "envelope", from: "std.text.ascii_lower_str(h.name)", to: "h.name.clone()" },
@@ -11,12 +11,12 @@ priv const STREAM_MUTANTS: [Mutant; 59] = [
     Mutant { bug: "takes any HTTP method as a stream", file: "server_stream", from: "if req.method() != .Post {", to: "if false {" },
     Mutant { bug: "accepts any content type as a stream", file: "server_stream", from: "if !is_codec(content_type, stream_type(codec), codec) {", to: "if false {" },
     Mutant { bug: "answers a JSON stream in Protobuf", file: "server_stream", from: "{ .Json } else { .Proto }", to: "{ .Proto } else { .Proto }" },
-    Mutant { bug: "holds an answer of any length", file: "server_stream", from: "if out.sent + size > out.limit {", to: "if false {" },
-    Mutant { bug: "forgets the header when it measures an answer", file: "server_stream", from: "let size = FRAME_HEADER + data.len()", to: "let size = data.len()" },
+    Mutant { bug: "holds an answer of any length", file: "server_stream", from: "if out.frames.len() + FRAME_HEADER + data.len() > out.limit {", to: "if false {" },
+    Mutant { bug: "forgets the header when it measures an answer", file: "server_stream", from: "out.frames.len() + FRAME_HEADER + data.len()", to: "out.frames.len() + data.len()" },
     Mutant { bug: "ends a late stream as a success", file: "server_stream", from: ".Ok(_) => try call.check_deadline(), .Err", to: ".Ok(_) => .Ok(()), .Err" },
-    Mutant { bug: "hides why a handler failed", file: "server_stream", from: "let error: Option<Error> = match move result { .Ok(_) => .None, .Err(e) => .Some(e.clone()) }", to: "let error: Option<Error> = .None" },
-    Mutant { bug: "drops a stream's trailers", file: "envelope", from: "StreamEnd { error: move error, trailers: move trailers }", to: "StreamEnd { error: move error, trailers: http.ClientHeaders.new() }" },
-    Mutant { bug: "labels a stream as one message", file: "server_stream", from: "http.Response.bytes(200, move frames).with_content_type(stream_type(codec))", to: "http.Response.bytes(200, move frames).with_content_type(codec.content_type())" },
+    Mutant { bug: "hides why a handler failed", file: "server_stream", from: "if result is .Err(e) { error = .Some(e) }", to: "" },
+    Mutant { bug: "drops a stream's trailers", file: "server_stream", from: "StreamEnd { error, trailers: call.response_trailers.clone() }", to: "StreamEnd { error }" },
+    Mutant { bug: "labels a stream as one message", file: "server_stream", from: ".with_content_type(stream_type(codec))", to: ".with_content_type(codec.content_type())" },
     Mutant { bug: "skips the protocol headers of a stream", file: "server_stream", from: "    accept(mut call, HEADER_STREAM_ENCODING)?\n", to: "" },
     Mutant { bug: "looks for a stream's compression in the wrong header", file: "server_stream", from: "accept(mut call, HEADER_STREAM_ENCODING)", to: "accept(mut call, HEADER_ENCODING)" },
     Mutant { bug: "reads a compressed frame as a plain one", file: "server_stream", from: "if frame.flags != 0 { fail", to: "if frame.flags & FLAG_COMPRESSED == 0 && frame.flags != 0 { fail" },
@@ -58,7 +58,14 @@ priv const STREAM_MUTANTS: [Mutant; 59] = [
     Mutant { bug: "loses the trailers of a stream", file: "client_stream", from: "                s.trailers = trailers\n", to: "" },
     Mutant { bug: "takes the first of several answers", file: "client_stream", from: "if second is .Some(_) {", to: "if false {" },
     Mutant { bug: "misses an error sent after the answer", file: "client_stream", from: "if first is .Some(_) { stream.next(messages)? } else { .None }", to: ".None" },
-    Mutant { bug: "never sends the end frame of a live stream", file: "live", from: "push_end(mut last, move error, move trailers)", to: "let _ = move error; let _ = move trailers" },
-    Mutant { bug: "holds a live stream of any length", file: "live", from: "if sent + size > limit {", to: "if false {" },
-    Mutant { bug: "sends a live message as the stream's last frame", file: "live", from: "push_frame(mut frame, 0, data)", to: "push_frame(mut frame, FLAG_END, data)" },
+    Mutant { bug: "holds a live stream until its handler returns", file: "live", from: "{ live.job is .Some(_) || live.sink is .Some(_) }", to: "{ false }" },
+    Mutant { bug: "gives the HTTP server more at once than it takes", file: "live", from: "LIVE_CHUNK: u64 = 65_536", to: "LIVE_CHUNK: u64 = 1_048_576" },
+    Mutant { bug: "doesn't say that a message is ready", file: "live", from: "        match live.hub { .Some(hub) => hub.wake.wake(), .None => () }\n", to: "" },
+    Mutant { bug: "keeps a stream whose client left", file: "live", from: "{ hub.remove_stream(meta.request_id) }", to: "{}" },
+    Mutant { bug: "runs a call whose client left", file: "live", from: "if !hub.has_stream(id) {", to: "if false {" },
+    Mutant { bug: "runs one call at a time", file: "live", from: "for _ in 0..workers {", to: "for _ in 0..1 {" },
+    Mutant { bug: "lets any number of calls wait", file: "live", from: "std.sync.Channel.new<LiveWork>(waiting)", to: "std.sync.Channel.new<LiveWork>(64)" },
+    Mutant { bug: "runs the app on a request that matched no route", file: "live", from: "        if http.unmatched_response(req) is .Some(response) { return .Reply(response) }\n", to: "" },
+    Mutant { bug: "drops the headers of a live stream", file: "server_stream", from: "if !describes_body(h.name) { head.headers", to: "if false { head.headers" },
+    Mutant { bug: "doesn't end a live stream", file: "server_stream", from: "        send_live(live, frames) ?? ()\n", to: "" },
 ]

@@ -211,10 +211,10 @@ priv layer FuzzStream: http.App needs { std.sys.Clock } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { b.add(.Post, "/s/S", 0)? }
     fn handle(mut req: http.Request) -> http.Response {
         let messages = Messages { schema: connectrpc.json.Schema { messages: MESSAGES, fields: FIELDS, enums: ENUMS, values: VALUES }, input: 0, output: 1 }
-        serve_stream(req, ServerOptions { max_request_bytes: LIMIT }, messages, .Many, { _call, received, move sender =>
+        serve_stream(req, ServerOptions { max_request_bytes: LIMIT }, messages, .Many, { call, received, move sender =>
             let out = sender
             let result: Result<(), Error> = try {
-                for message in received { out.send(messages, message)? }
+                for message in received { out.send(call, messages, message)? }
                 .Ok(())
             } catch { e => .Err(e) }
             (move out, result)

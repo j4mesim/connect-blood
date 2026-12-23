@@ -1,5 +1,6 @@
-/// Serving streaming calls from an ordinary `http.App`. The request has arrived in full before the handler runs, and
-/// the answer is sent when it returns: the protocol allows both on HTTP/1.1, where the two sides can't take turns.
+/// Serving streaming calls. The request has arrived in full before the handler runs, which the protocol allows on
+/// HTTP/1.1, where the two sides can't take turns. Under [[serve_live]] each message is sent as the handler makes it;
+/// under an ordinary `http.App` they are all sent when it returns.
 namespace connectrpc
 
 /// What the handler of a streaming call sends its answers to. Generated code wraps it in a type that takes the
@@ -8,68 +9,41 @@ pub struct Sender {
     priv codec: Codec,
     priv limit: u64,
     priv frames: Vec<u8> = [],
-    priv sent: u64 = 0,
+    priv live: Live,
 }
 
-/// A buffered [[Sender]] for a call whose reply is sent when the handler returns.
-pub fn Sender.buffered(codec: Codec, limit: u64) -> Sender {
-    Sender { codec, limit }
-}
-
-/// Sends one of the method's response messages, given as binary Protobuf.
-pub fn Sender.send(mut out: Sender, messages: Messages, message: [u8]) fails { Error } {
+/// Sends one of the method's response messages, given as binary Protobuf. The first one of a live stream sends
+/// `call`'s response headers before it, so later ones are too late.
+pub fn Sender.send(mut out: Sender, call: ServerCall, messages: Messages, message: [u8]) fails { Error } {
     let data = write_response(messages, out.codec, message)?
-    let size = FRAME_HEADER + data.len()
-    if out.sent + size > out.limit {
+    if can_stream(out.live) {
+        if !has_streamed(out.live) { start_stream(mut out.live, stream_head(out.codec, call))? }
+        let frame: Vec<u8> = []
+        push_frame(mut frame, 0, data)
+        send_live(out.live, frame)?
+        return
+    }
+    if out.frames.len() + FRAME_HEADER + data.len() > out.limit {
         fail Error.new(.ResourceExhausted, "the stream is longer than the server can hold")
     }
     push_frame(mut out.frames, 0, data)
-    out.sent += size
 }
 
 /// Whether the client sends one message or any number.
 @derive(Copy, Eq)
 pub enum Requests { One, Many }
 
-/// A streaming request that passed the protocol checks, ready for its handler.
-pub struct StreamRequest {
-    pub codec: Codec,
-    pub call: ServerCall,
-    pub requests: Vec<Vec<u8>>,
+/// The head of a live stream's response.
+priv fn stream_head(codec: Codec, call: ServerCall) -> http.ResponseHead {
+    let head = http.ResponseHead.ok()
+    head.headers.append("content-type", stream_type(codec)) ?? ()
+    for h in call.response_headers.entries() {
+        if !describes_body(h.name) { head.headers.append_bytes(h.name, h.value) ?? () }
+    }
+    head
 }
 
-/// The HTTP head of a live stream in `codec`.
-pub fn live_head(codec: Codec) -> http.ResponseHead {
-    match (try http.ResponseHead.ok().with_content_type(stream_type(codec))) {
-        .Ok(head) => head,
-        .Err(_) => http.ResponseHead.ok(),
-    }
-}
-
-/// Checks a streaming request and reads its messages, or gives the response that refuses it.
-pub fn prepare_stream(
-    req: http.Request,
-    options: ServerOptions,
-    messages: Messages,
-    requests: Requests,
-) -> Result<StreamRequest, http.Response> needs { std.sys.Clock } {
-    if req.method() != .Post { return .Err(http.Response.wrong_method("POST")) }
-    let content_type = req.header("content-type") ?? ""
-    let codec: Codec = if is_media_type(content_type, stream_type(.Json)) { .Json } else { .Proto }
-    if !is_codec(content_type, stream_type(codec), codec) {
-        return .Err(http.Response.empty(415).with_header("Accept-Post", STREAM_PROTO_AND_JSON))
-    }
-    let call = ServerCall { request_headers: request_headers(req) }
-    let result: Result<Vec<Vec<u8>>, Error> = try read_requests(req.body_bytes(), mut call, messages, codec, requests, options)
-    match move result {
-        .Ok(received) => .Ok(StreamRequest { codec, call, requests: move received }),
-        .Err(e) => .Err(stream_end_response(codec, call, .Some(e))),
-    }
-}
-
-/// Answers `req`, a POST to a streaming procedure's path. `handler` gets the request messages, which are as many as
-/// `requests` says, and gives back the [[Sender]] it was lent along with its result.
-/// The status is 200 even for a failure, which the end of the stream carries.
+/// [[serve_live_stream]] for an answer to send in one go.
 pub fn serve_stream(
     req: http.Request,
     options: ServerOptions,
@@ -77,26 +51,54 @@ pub fn serve_stream(
     requests: Requests,
     handler: |mut ServerCall, [Vec<u8>], move Sender| -> (Sender, Result<(), Error>),
 ) -> http.Response needs { std.sys.Clock } {
-    let StreamRequest { codec, call, requests: received } = match prepare_stream(req, options, messages, requests) {
-        .Ok(ready) => ready,
-        .Err(refused) => return refused,
+    let live = Live.buffered()
+    let response = serve_live_stream(req, mut live, options, messages, requests, { mut call, received, move out => handler(mut call, received, move out) })
+    live.release()
+    response
+}
+
+/// Answers `req`, a POST to a streaming procedure's path. `handler` gets the request messages, which are as many as
+/// `requests` says, and gives back the [[Sender]] it was lent along with its result.
+/// The status is 200 even for a failure, which the end of the stream carries. Once a message has gone out through
+/// `live`, so does the rest, and the response returned is empty.
+pub fn serve_live_stream(
+    req: http.Request,
+    mut live: Live,
+    options: ServerOptions,
+    messages: Messages,
+    requests: Requests,
+    handler: |mut ServerCall, [Vec<u8>], move Sender| -> (Sender, Result<(), Error>),
+) -> http.Response needs { std.sys.Clock } {
+    if req.method() != .Post { return http.Response.wrong_method("POST") }
+    let content_type = req.header("content-type") ?? ""
+    let codec: Codec = if is_media_type(content_type, stream_type(.Json)) { .Json } else { .Proto }
+    if !is_codec(content_type, stream_type(codec), codec) {
+        return http.Response.empty(415).with_header("Accept-Post", STREAM_PROTO_AND_JSON)
     }
-    let (sender, answered) = handler(mut call, received, Sender { codec, limit: options.max_stream_bytes })
-    let Sender { frames, .. } = move sender
-    let result: Result<(), Error> = match move answered { .Ok(_) => try call.check_deadline(), .Err(e) => .Err(e.clone()) }
-    let error: Option<Error> = match move result { .Ok(_) => .None, .Err(e) => .Some(e.clone()) }
-    push_end(mut frames, move error, call.response_trailers.clone())
-    stream_response(codec, call, move frames)
-}
-
-/// A complete stream response for a failure found before the handler runs.
-priv fn stream_end_response(codec: Codec, call: ServerCall, move error: Option<Error>) -> http.Response {
+    let call = ServerCall { request_headers: request_headers(req) }
     let frames: Vec<u8> = []
-    push_end(mut frames, move error, call.response_trailers.clone())
-    stream_response(codec, call, move frames)
-}
-
-priv fn stream_response(codec: Codec, call: ServerCall, move frames: Vec<u8>) -> http.Response {
+    let error: Option<Error> = .None
+    match (try read_requests(req.body_bytes(), mut call, messages, codec, requests, options)) {
+        .Ok(received) => {
+            let (sender, answered) = handler(mut call, received, Sender {
+                codec,
+                limit: options.max_stream_bytes,
+                live: std.mem.replace<Live>(mut live, Live.buffered()),
+            })
+            let Sender { frames: sent, live: back, .. } = move sender
+            frames = sent
+            std.mem.replace<Live>(mut live, move back).release()
+            let result: Result<(), Error> = match answered { .Ok(_) => try call.check_deadline(), .Err(e) => .Err(e) }
+            if result is .Err(e) { error = .Some(e) }
+        },
+        .Err(e) => error = .Some(e),
+    }
+    push_frame(mut frames, FLAG_END, end_to_json(StreamEnd { error, trailers: call.response_trailers.clone() }))
+    if has_streamed(live) {
+        // There is nobody to tell when the client has gone.
+        send_live(live, frames) ?? ()
+        return http.Response.empty(200)
+    }
     with_headers(http.Response.bytes(200, move frames).with_content_type(stream_type(codec)), call)
 }
 

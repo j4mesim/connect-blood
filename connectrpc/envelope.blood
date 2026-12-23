@@ -22,11 +22,6 @@ priv fn push_frame(mut out: Vec<u8>, flags: u8, data: [u8]) {
     out.push_bytes(data)
 }
 
-/// Appends the end frame with `error` and `trailers`.
-priv fn push_end(mut out: Vec<u8>, move error: Option<Error>, move trailers: http.ClientHeaders) {
-    push_frame(mut out, FLAG_END, end_to_json(StreamEnd { error: move error, trailers: move trailers }))
-}
-
 /// How a stream ended.
 priv struct StreamEnd { error: Option<Error> = .None, trailers: http.ClientHeaders = http.ClientHeaders.new() }
 

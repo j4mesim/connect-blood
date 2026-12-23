@@ -8,11 +8,13 @@ pub fn main() -> u8 {
         let mode = if args.len() == 1 { std.text.from_utf8_lossy(args[0].view_of()) } else { "" }
         try {
             if mode == "server" {
-                run_server()?
+                run_server(false)?
+            } else if mode == "live-server" {
+                run_server(true)?
             } else if mode == "client" {
                 run_client()?
             } else {
-                std.sys.Stdio.eprintln("usage: connectrpc.conformance (server|client)")
+                std.sys.Stdio.eprintln("usage: connectrpc.conformance (server|live-server|client)")
                 return 2
             }
             0
