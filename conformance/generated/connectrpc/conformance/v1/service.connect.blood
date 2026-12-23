@@ -227,7 +227,8 @@ pub fn add_conformance_service_routes(mut b: http.RouterBuilder, first_id: u32) 
     b.add_with_plan(.Post, "/connectrpc.conformance.v1.ConformanceService/BidiStream", first_id + 3, .Worker {})?
     b.add_with_plan(.Post, "/connectrpc.conformance.v1.ConformanceService/Unimplemented", first_id + 4, .Worker {})?
     b.add_with_plan(.Post, "/connectrpc.conformance.v1.ConformanceService/IdempotentUnary", first_id + 5, .Worker {})?
-    first_id + 6
+    b.add_with_plan(.Get, "/connectrpc.conformance.v1.ConformanceService/IdempotentUnary", first_id + 6, .Worker {})?
+    first_id + 7
 }
 
 /// Answers a request the router matched to one of [[add_conformance_service_routes]]'s routes, under any prefix.
@@ -251,7 +252,7 @@ pub fn stream_conformance_service(
     let .Some(route) = req.route_pattern() else { return .None }
     if route.ends_with("/connectrpc.conformance.v1.ConformanceService/Unary") {
         let messages = connectrpc.Messages { schema: connectrpc.json.Schema { messages: CONFORMANCE_SERVICE_JSON_MESSAGES, fields: CONFORMANCE_SERVICE_JSON_FIELDS, enums: CONFORMANCE_SERVICE_JSON_ENUMS, values: CONFORMANCE_SERVICE_JSON_VALUES }, input: 6, output: 7 }
-        return .Some(connectrpc.serve_method(req, options, messages, { call, body => try answer_conformance_service_unary(mut call, body) }))
+        return .Some(connectrpc.serve_method(req, options, messages, .Possible, { call, body => try answer_conformance_service_unary(mut call, body) }))
     }
     if route.ends_with("/connectrpc.conformance.v1.ConformanceService/ServerStream") {
         let messages = connectrpc.Messages { schema: connectrpc.json.Schema { messages: CONFORMANCE_SERVICE_JSON_MESSAGES, fields: CONFORMANCE_SERVICE_JSON_FIELDS, enums: CONFORMANCE_SERVICE_JSON_ENUMS, values: CONFORMANCE_SERVICE_JSON_VALUES }, input: 10, output: 11 }
@@ -267,11 +268,11 @@ pub fn stream_conformance_service(
     }
     if route.ends_with("/connectrpc.conformance.v1.ConformanceService/Unimplemented") {
         let messages = connectrpc.Messages { schema: connectrpc.json.Schema { messages: CONFORMANCE_SERVICE_JSON_MESSAGES, fields: CONFORMANCE_SERVICE_JSON_FIELDS, enums: CONFORMANCE_SERVICE_JSON_ENUMS, values: CONFORMANCE_SERVICE_JSON_VALUES }, input: 16, output: 17 }
-        return .Some(connectrpc.serve_method(req, options, messages, { call, body => try answer_conformance_service_unimplemented(mut call, body) }))
+        return .Some(connectrpc.serve_method(req, options, messages, .Possible, { call, body => try answer_conformance_service_unimplemented(mut call, body) }))
     }
     if route.ends_with("/connectrpc.conformance.v1.ConformanceService/IdempotentUnary") {
         let messages = connectrpc.Messages { schema: connectrpc.json.Schema { messages: CONFORMANCE_SERVICE_JSON_MESSAGES, fields: CONFORMANCE_SERVICE_JSON_FIELDS, enums: CONFORMANCE_SERVICE_JSON_ENUMS, values: CONFORMANCE_SERVICE_JSON_VALUES }, input: 8, output: 9 }
-        return .Some(connectrpc.serve_method(req, options, messages, { call, body => try answer_conformance_service_idempotent_unary(mut call, body) }))
+        return .Some(connectrpc.serve_method(req, options, messages, .Never, { call, body => try answer_conformance_service_idempotent_unary(mut call, body) }))
     }
     .None
 }
@@ -355,7 +356,7 @@ pub fn ConformanceServiceClient.unary(
     options: connectrpc.CallOptions = connectrpc.CallOptions {},
 ) -> connectrpc.Reply<connectrpc.conformance.v1.UnaryResponse> needs { http.Client } fails { connectrpc.CallFailure } {
     let messages = connectrpc.Messages { schema: connectrpc.json.Schema { messages: CONFORMANCE_SERVICE_JSON_MESSAGES, fields: CONFORMANCE_SERVICE_JSON_FIELDS, enums: CONFORMANCE_SERVICE_JSON_ENUMS, values: CONFORMANCE_SERVICE_JSON_VALUES }, input: 6, output: 7 }
-    let reply = connectrpc.call_method(client.base_url, "connectrpc.conformance.v1.ConformanceService/Unary", messages, connectrpc.conformance.v1.UnaryRequest.encode(request), options)?
+    let reply = connectrpc.call_method(client.base_url, "connectrpc.conformance.v1.ConformanceService/Unary", messages, .Possible, connectrpc.conformance.v1.UnaryRequest.encode(request), options)?
     connectrpc.decode_reply(move reply, { bytes, limits => try connectrpc.conformance.v1.UnaryResponse.decode(bytes, limits) })?
 }
 
@@ -427,7 +428,7 @@ pub fn ConformanceServiceClient.unimplemented(
     options: connectrpc.CallOptions = connectrpc.CallOptions {},
 ) -> connectrpc.Reply<connectrpc.conformance.v1.UnimplementedResponse> needs { http.Client } fails { connectrpc.CallFailure } {
     let messages = connectrpc.Messages { schema: connectrpc.json.Schema { messages: CONFORMANCE_SERVICE_JSON_MESSAGES, fields: CONFORMANCE_SERVICE_JSON_FIELDS, enums: CONFORMANCE_SERVICE_JSON_ENUMS, values: CONFORMANCE_SERVICE_JSON_VALUES }, input: 16, output: 17 }
-    let reply = connectrpc.call_method(client.base_url, "connectrpc.conformance.v1.ConformanceService/Unimplemented", messages, connectrpc.conformance.v1.UnimplementedRequest.encode(request), options)?
+    let reply = connectrpc.call_method(client.base_url, "connectrpc.conformance.v1.ConformanceService/Unimplemented", messages, .Possible, connectrpc.conformance.v1.UnimplementedRequest.encode(request), options)?
     connectrpc.decode_reply(move reply, { bytes, limits => try connectrpc.conformance.v1.UnimplementedResponse.decode(bytes, limits) })?
 }
 
@@ -437,6 +438,6 @@ pub fn ConformanceServiceClient.idempotent_unary(
     options: connectrpc.CallOptions = connectrpc.CallOptions {},
 ) -> connectrpc.Reply<connectrpc.conformance.v1.IdempotentUnaryResponse> needs { http.Client } fails { connectrpc.CallFailure } {
     let messages = connectrpc.Messages { schema: connectrpc.json.Schema { messages: CONFORMANCE_SERVICE_JSON_MESSAGES, fields: CONFORMANCE_SERVICE_JSON_FIELDS, enums: CONFORMANCE_SERVICE_JSON_ENUMS, values: CONFORMANCE_SERVICE_JSON_VALUES }, input: 8, output: 9 }
-    let reply = connectrpc.call_method(client.base_url, "connectrpc.conformance.v1.ConformanceService/IdempotentUnary", messages, connectrpc.conformance.v1.IdempotentUnaryRequest.encode(request), options)?
+    let reply = connectrpc.call_method(client.base_url, "connectrpc.conformance.v1.ConformanceService/IdempotentUnary", messages, .Never, connectrpc.conformance.v1.IdempotentUnaryRequest.encode(request), options)?
     connectrpc.decode_reply(move reply, { bytes, limits => try connectrpc.conformance.v1.IdempotentUnaryResponse.decode(bytes, limits) })?
 }

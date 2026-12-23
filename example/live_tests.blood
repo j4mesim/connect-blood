@@ -231,7 +231,7 @@ priv fn crowd(url: str, count: std.sync.Shared<std.sync.Atomic<u64>>) -> std.Vec
 
 priv fn other_routes(url: str) -> std.Vec<str> needs { http.Client } {
     let lines: std.Vec<str> = []
-    for path in ["/health", "/nothing", "/pets.v1.Pets/GetPet"] {
+    for path in ["/health", "/nothing", "/pets.v1.Pets/Match"] {
         let got: std.Result<http.ClientResponse, http.ClientError> = try http.Client.get("${url}${path}")
         lines.push(match got { .Ok(res) => "${res.status}", .Err(_) => "failed" })
     }

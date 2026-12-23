@@ -1,0 +1,187 @@
+/// Tests for calls sent as GET requests, on both sides.
+namespace connectrpc
+
+priv layer GetApp(effects: SideEffects, options: ServerOptions): http.App needs { std.sys.Clock } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Post, "/t.Pets/Get", 0)?
+        b.add(.Get, "/t.Pets/Get", 1)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let messages = Messages { schema: connectrpc.json.Schema { messages: MESSAGES, fields: FIELDS, enums: ENUMS, values: VALUES }, input: 0, output: 1 }
+        serve_method(req, options, messages, effects, { mut call, body =>
+            call.response_headers.append("cache-control", "max-age=60") ?? ()
+            try answer(body)
+        })
+    }
+}
+
+/// What the server answers to a GET with `query`.
+priv fn get(query: str, headers: str = "") -> http.Response needs { std.sys.Clock } {
+    provide { GetApp(.Never, ServerOptions {}) } { http.call(.Get, "/t.Pets/Get?${query}", headers) }
+}
+
+/// [[get]] from a server whose messages may be one byte long.
+priv fn get_short(query: str) -> http.Response needs { std.sys.Clock } {
+    provide { GetApp(.Never, ServerOptions { max_request_bytes: 1 }) } { http.call(.Get, "/t.Pets/Get?${query}") }
+}
+
+test "a GET carries its message in the URL" {
+    provide { std.sys.Clock.Test } {
+        // The message is pet 3.
+        for query in [
+            "connect=v1&base64=1&encoding=proto&message=CAM",
+            "message=CAM%3D&encoding=proto&base64=1&other=1",
+            "encoding=Proto&message=%08%03&message=%08%04",
+            "&&encoding=pr%6Fto&base64=1&compression=identity&message=CAM=",
+        ] {
+            let res = get(query)
+            assert res.status == 200
+            assert res.content_type == "application/proto"
+            assert res.body.as_bytes() == [0x08, 3]
+            assert res.header("vary") == .Some("accept-encoding")
+            assert res.header("cache-control") == .Some("max-age=60")
+        }
+        for query in ["encoding=json&message=%7B%22petId%22%3A3%7D", "encoding=json&message=%7B%22petId%22:+3%7D", "encoding=JSON&base64=1&message=eyJwZXRJZCI6M30"] {
+            let res = get(query)
+            assert res.status == 200
+            assert res.content_type == "application/json"
+            assert res.body.as_bytes() == b"\"3s\""
+        }
+        // An empty message is one with nothing set.
+        assert get("encoding=proto&message").status == 200
+    }
+}
+
+test "a GET that breaks the protocol says why" {
+    provide { std.sys.Clock.Test } {
+        for query in ["", "message=", "encoding=xml&message="] {
+            let res = get(query)
+            assert res.status == 415
+            assert res.header("accept-post") == .Some("application/proto, application/json")
+        }
+        assert error_of(get("encoding=proto")) == "400 the message parameter is missing"
+        assert error_of(get("encoding=proto&base64=1&message=C")) == "400 the message parameter isn't valid base64"
+        for version in ["v2", "V1", ""] {
+            assert error_of(get("encoding=proto&message=&connect=${version}")) == "400 the connect parameter must be \"v1\""
+        }
+        assert json_code(get("encoding=proto&message=&compression=br")) == .Some(.Unimplemented)
+        assert json_code(get("encoding=proto&message=", "connect-timeout-ms: 0\r\n")) == .Some(.DeadlineExceeded)
+        assert error_of(get("encoding=json&message=x")).starts_with("400 malformed request message: malformed JSON")
+        let failed = get("encoding=proto&message=x&base64=2")
+        assert failed.status == 400
+        assert failed.header("vary") == .Some("accept-encoding")
+        assert json_code(get_short("encoding=proto&message=%08%03")) == .Some(.ResourceExhausted)
+    }
+}
+
+test "a broken escape is refused, or matches nothing" {
+    // Blood's HTTP server refuses these itself.
+    match (try query_message(b"message=%zz")) {
+        .Ok(_) => assert false,
+        .Err(e) => assert e == Error.new(.InvalidArgument, "the message parameter has a broken escape"),
+    }
+    assert query_text(b"compression=%zz", "compression") == "%zz"
+}
+
+test "a GET may be compressed both ways" {
+    provide { std.sys.Clock.Test } {
+        let message = std.enc.base64_str(zipped([0x08, 3]), .UrlNoPad)
+        let query = "encoding=proto&base64=1&compression=gzip&message=${message}"
+        assert get(query).body.as_bytes() == [0x08, 3]
+        // Without `accept-encoding`, a client reads what it sent, which only the URL names.
+        let long = long_text(LONG)
+        let cases: [(str, Vec<u8>, Option<str>); 2] = [("gzip", zipped(long), .Some("gzip")), ("", long, .None)]
+        for (encoding, data, want) in cases {
+            let call = ServerCall { request_headers: http.ClientHeaders.new() }
+            let res = respond(mut call, encoding, data, ServerOptions {}, .Proto, { _call, body => .Ok(body.to_vec()) })
+            assert res.status == 200
+            assert res.header("content-encoding") == want
+        }
+        // What the headers say about a body doesn't count: there is none.
+        assert get("encoding=proto&message=%08%03", "content-encoding: gzip\r\n").body.as_bytes() == [0x08, 3]
+        assert json_code(get_short(query)) == .Some(.ResourceExhausted)
+    }
+}
+
+test "only a method without side effects takes a GET, or a HEAD" {
+    provide { std.sys.Clock.Test } {
+        let query = "encoding=proto&message=%08%03"
+        provide { GetApp(.Never, ServerOptions {}) } {
+            assert http.call(.Head, "/t.Pets/Get?${query}").status == 200
+            assert http.call(.Post, "/t.Pets/Get", PROTO, "\u{8}\u{3}").status == 200
+        }
+        provide { GetApp(.Possible, ServerOptions {}) } {
+            let refused = http.call(.Get, "/t.Pets/Get?${query}")
+            assert refused.status == 405
+            assert refused.header("allow") == .Some("POST")
+            assert http.call(.Head, "/t.Pets/Get?${query}").status == 405
+        }
+    }
+}
+
+/// The one request a client sends for `message`.
+priv fn sent_for(effects: SideEffects, message: [u8], options: CallOptions) -> http.ClientRequest {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let messages = Messages { schema: connectrpc.json.Schema { messages: MESSAGES, fields: FIELDS, enums: ENUMS, values: VALUES }, input: 0, output: 1 }
+        let _ = try call_method("https://a.test/", "t.Pets/Get", messages, effects, message.to_vec(), options)
+        http.ClientStubCtrl.requests()[0].clone()
+    }
+}
+
+test "a client sends a GET when it may" {
+    let options = CallOptions { max_get_url_bytes: 200, timeout_ms: .Some(250), max_response_bytes: 9 }
+    options.headers.append("x-tag", "a")?
+    options.headers.append("content-type", "text/plain")?
+    let req = sent_for(.Never, [0x08, 3], options)
+    assert req.method == .Get
+    assert req.url == "https://a.test/t.Pets/Get?connect=v1&base64=1&encoding=proto&message=CAM"
+    for name in ["content-type", "content-encoding", "connect-protocol-version"] { assert !req.headers.contains(name) }
+    assert req.headers.get("x-tag") == .Some("a")
+    assert req.headers.get("accept-encoding") == .Some("gzip")
+    assert req.headers.get("connect-timeout-ms") == .Some("250")
+    assert req.timeout.total_ms == 250
+    assert req.max_response_bytes == compressed_limit(9)
+    options.codec = .Json
+    assert sent_for(.Never, [0x08, 3], options).url == "https://a.test/t.Pets/Get?connect=v1&encoding=json&message=%7B%22petId%22%3A3%7D"
+    options.compression = .Gzip
+    let zipped_url = "https://a.test/t.Pets/Get?connect=v1&base64=1&compression=gzip&encoding=json&message=${std.enc.base64_str(zipped(b"{\"petId\":3}"), .UrlNoPad)}"
+    let zipped_req = sent_for(.Never, [0x08, 3], options)
+    assert zipped_req.url == zipped_url
+    assert !zipped_req.headers.contains("content-encoding")
+}
+
+test "a client sends a POST when the URL would be too long, or nobody said GET is safe" {
+    let length = "https://a.test/t.Pets/Get?connect=v1&base64=1&encoding=proto&message=CAM".len()
+    assert sent_for(.Never, [0x08, 3], CallOptions { max_get_url_bytes: length }).method == .Get
+    for (effects, longest) in [(SideEffects.Never, length - 1), (SideEffects.Never, 1), (SideEffects.Never, 0), (SideEffects.Possible, 8_000)] {
+        let req = sent_for(effects, [0x08, 3], CallOptions { max_get_url_bytes: longest })
+        assert req.method == .Post
+        assert req.url == "https://a.test/t.Pets/Get"
+        assert req.headers.get("content-type") == .Some("application/proto")
+        match req.body { .Bytes { data } => assert data == [0x08, 3], _ => assert false }
+    }
+}
+
+test "fuzz: a server reads back any message from a client's URL" (seed: u64) {
+    verify.property(name: "connect_get", seed: seed + 1, trials: 150) { mut t =>
+        let message = t.bytes(60)
+        let codec: Codec = if t.pick(2) == 0 { .Proto } else { .Json }
+        let compression: Compression = if t.pick(2) == 0 { .Identity } else { .Gzip }
+        let url = get_url("https://a.test", "s/M", message, CallOptions { codec, compression, max_get_url_bytes: 1_000 }) ?? ""
+        let at = std.text.find_byte_in(url, 0, url.len(), '?')
+        at < url.len() && (try query_message(url[at + 1..url.len()])) == .Ok(message)
+    }
+}
+
+test "fuzz: any query is answered" (seed: u64) {
+    let pieces = ["encoding=proto", "encoding=json", "message=", "base64=1", "compression=gzip", "connect=v1", "&", "&", "&", "=", "%", "%4", "CAM", "+", "{}"]
+    provide { std.sys.Clock.Test } {
+        verify.property(name: "connect_get_query", seed: seed + 1, trials: 150) { mut t =>
+            let query = ""
+            for _i in 0..t.pick(12) { query.push(pieces[t.pick(pieces.len)]) }
+            let status = get(query).status
+            status == 200 || status == 400 || status == 415
+        }
+    }
+}

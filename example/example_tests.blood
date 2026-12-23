@@ -74,6 +74,24 @@ test "a generated client and server understand each other" {
     }
 }
 
+test "a method without side effects can be called with a GET" {
+    provide { std.sys.Clock.Test, Shelter, Till, Site } {
+        let res = http.call(.Get, "/pets.v1.Pets/GetPet?encoding=json&message=%7B%22petId%22%3A7%7D")
+        assert res.status == 200
+        assert res.body.as_bytes() == b"{\"petId\":\"7\",\"name\":\"Rex\",\"coats\":[\"COAT_UNKNOWN\",\"COAT_FLUFFY\"]}"
+        assert http.call(.Get, "/pets.v1.Pets/Match?encoding=json&message=%7B%7D").status == 404
+        provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+            let client = pets.v1.connect.PetsClient { base_url: "https://a.test" }
+            let options = connectrpc.CallOptions { max_get_url_bytes: 8_000 }
+            let _ = try client.get_pet(pets.v1.GetPetRequest { pet_id: 7 }, options)
+            let _ = try client.r#match(pets.v1.MatchRequest {}, options)
+            let requests = http.ClientStubCtrl.requests()
+            assert requests[0].url == "https://a.test/pets.v1.Pets/GetPet?connect=v1&base64=1&encoding=proto&message=CAc"
+            assert requests[1].url == "https://a.test/pets.v1.Pets/Match"
+        }
+    }
+}
+
 test "they speak JSON when asked, with the schema's own names" {
     provide { std.sys.Clock.Test, Shelter, Till, Site } {
         let json = "{\"petId\":\"7\"}"

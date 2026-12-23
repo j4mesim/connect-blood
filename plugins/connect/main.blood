@@ -12,7 +12,7 @@ priv fn generate(request: protoc_gen.Request) -> Vec<protoc_gen.Output> fails { 
     for path in request.asked {
         let .Some(source) = request.schema.file(path) else { continue }
         if source.services.is_empty() { continue }
-        out.push(protoc_gen.Output { path: sidecar_path(source.path), content: sidecar(request.schema, request.renamed, source)? })
+        out.push(protoc_gen.Output { path: sidecar_path(source.path), content: sidecar(request, source)? })
     }
     out
 }

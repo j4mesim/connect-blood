@@ -7,7 +7,9 @@ import "money/money.proto";
 
 // Pets keeps the pets.
 service Pets {
-  rpc GetPet(GetPetRequest) returns (Pet);
+  rpc GetPet(GetPetRequest) returns (Pet) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
   // Match is a word Blood keeps for itself.
   rpc Match(MatchRequest) returns (GetPetRequest);
   rpc WatchPets(GetPetRequest) returns (stream Pet);

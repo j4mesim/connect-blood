@@ -68,7 +68,7 @@ priv layer Pets: http.App needs { std.sys.Clock } {
 
     fn handle(mut req: http.Request) -> http.Response {
         let messages = Messages { schema: connectrpc.json.Schema { messages: MESSAGES, fields: FIELDS, enums: ENUMS, values: VALUES }, input: 0, output: 1 }
-        serve_method(req, ServerOptions { max_request_bytes: 40 }, messages, { _call, body => try answer(body) })
+        serve_method(req, ServerOptions { max_request_bytes: 40 }, messages, .Possible, { _call, body => try answer(body) })
     }
 }
 
@@ -118,7 +118,7 @@ priv fn call_json(message: [u8], content_type: str, body: str) -> Result<Reply<V
     let config = http.ClientStubConfig.empty().with_route(http.StubRoute.ok(.Post, .Exact { path: "/t.Pets/Get" }, 200, move headers, bytes.to_vec()))
     let messages = Messages { schema: connectrpc.json.Schema { messages: MESSAGES, fields: FIELDS, enums: ENUMS, values: VALUES }, input: 0, output: 1 }
     provide { http.Client.Stub(config) } {
-        try call_method("https://a.test", "t.Pets/Get", messages, message.to_vec(), CallOptions { codec: .Json })
+        try call_method("https://a.test", "t.Pets/Get", messages, .Possible, message.to_vec(), CallOptions { codec: .Json })
     }
 }
 

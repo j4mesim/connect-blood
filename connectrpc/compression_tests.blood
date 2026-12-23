@@ -196,13 +196,13 @@ test "a limit is for a message, not for what gzip makes of it" {
 test "a header that isn't text is not a missing header" {
     let headers = http.ClientHeaders.new()
     headers.append_bytes("content-encoding", [0xff])?
-    assert named_compression(headers, "content-encoding") is .None
-    assert named_compression(headers, "connect-content-encoding") == .Some(.Identity)
+    assert named_compression(header_text(headers, "content-encoding")) is .None
+    assert named_compression(header_text(headers, "connect-content-encoding")) == .Some(.Identity)
     provide { std.sys.Clock.Test } {
         for name in [HEADER_VERSION, HEADER_TIMEOUT] {
             let call = ServerCall { request_headers: http.ClientHeaders.new() }
             call.request_headers.append_bytes(name, [0xff])?
-            match (try accept(mut call, HEADER_ENCODING)) { .Ok(_) => assert false, .Err(e) => assert e.code == .InvalidArgument }
+            match (try accept(mut call, "")) { .Ok(_) => assert false, .Err(e) => assert e.code == .InvalidArgument }
         }
     }
 }

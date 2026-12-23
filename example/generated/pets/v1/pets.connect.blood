@@ -52,9 +52,10 @@ pub shareable service Pets {
 /// Adds `pets.v1.Pets`'s routes, numbered from `first_id`, and returns the next free id.
 pub fn add_pets_routes(mut b: http.RouterBuilder, first_id: u32) -> u32 fails { http.RouteConflict } {
     b.add_with_plan(.Post, "/pets.v1.Pets/GetPet", first_id + 0, .Worker {})?
-    b.add_with_plan(.Post, "/pets.v1.Pets/Match", first_id + 1, .Worker {})?
-    b.add_with_plan(.Post, "/pets.v1.Pets/WatchPets", first_id + 2, .Worker {})?
-    first_id + 3
+    b.add_with_plan(.Get, "/pets.v1.Pets/GetPet", first_id + 1, .Worker {})?
+    b.add_with_plan(.Post, "/pets.v1.Pets/Match", first_id + 2, .Worker {})?
+    b.add_with_plan(.Post, "/pets.v1.Pets/WatchPets", first_id + 3, .Worker {})?
+    first_id + 4
 }
 
 /// Answers a request the router matched to one of [[add_pets_routes]]'s routes, under any prefix.
@@ -78,11 +79,11 @@ pub fn stream_pets(
     let .Some(route) = req.route_pattern() else { return .None }
     if route.ends_with("/pets.v1.Pets/GetPet") {
         let messages = connectrpc.Messages { schema: connectrpc.json.Schema { messages: PETS_JSON_MESSAGES, fields: PETS_JSON_FIELDS, enums: PETS_JSON_ENUMS, values: PETS_JSON_VALUES }, input: 2, output: 4 }
-        return .Some(connectrpc.serve_method(req, options, messages, { call, body => try answer_pets_get_pet(mut call, body) }))
+        return .Some(connectrpc.serve_method(req, options, messages, .Never, { call, body => try answer_pets_get_pet(mut call, body) }))
     }
     if route.ends_with("/pets.v1.Pets/Match") {
         let messages = connectrpc.Messages { schema: connectrpc.json.Schema { messages: PETS_JSON_MESSAGES, fields: PETS_JSON_FIELDS, enums: PETS_JSON_ENUMS, values: PETS_JSON_VALUES }, input: 3, output: 2 }
-        return .Some(connectrpc.serve_method(req, options, messages, { call, body => try answer_pets_match(mut call, body) }))
+        return .Some(connectrpc.serve_method(req, options, messages, .Possible, { call, body => try answer_pets_match(mut call, body) }))
     }
     if route.ends_with("/pets.v1.Pets/WatchPets") {
         let messages = connectrpc.Messages { schema: connectrpc.json.Schema { messages: PETS_JSON_MESSAGES, fields: PETS_JSON_FIELDS, enums: PETS_JSON_ENUMS, values: PETS_JSON_VALUES }, input: 2, output: 4 }
@@ -129,7 +130,7 @@ pub fn PetsClient.get_pet(
     options: connectrpc.CallOptions = connectrpc.CallOptions {},
 ) -> connectrpc.Reply<pets.v1.Pet> needs { http.Client } fails { connectrpc.CallFailure } {
     let messages = connectrpc.Messages { schema: connectrpc.json.Schema { messages: PETS_JSON_MESSAGES, fields: PETS_JSON_FIELDS, enums: PETS_JSON_ENUMS, values: PETS_JSON_VALUES }, input: 2, output: 4 }
-    let reply = connectrpc.call_method(client.base_url, "pets.v1.Pets/GetPet", messages, pets.v1.GetPetRequest.encode(request), options)?
+    let reply = connectrpc.call_method(client.base_url, "pets.v1.Pets/GetPet", messages, .Never, pets.v1.GetPetRequest.encode(request), options)?
     connectrpc.decode_reply(move reply, { bytes, limits => try pets.v1.Pet.decode(bytes, limits) })?
 }
 
@@ -139,7 +140,7 @@ pub fn PetsClient.r#match(
     options: connectrpc.CallOptions = connectrpc.CallOptions {},
 ) -> connectrpc.Reply<pets.v1.GetPetRequest> needs { http.Client } fails { connectrpc.CallFailure } {
     let messages = connectrpc.Messages { schema: connectrpc.json.Schema { messages: PETS_JSON_MESSAGES, fields: PETS_JSON_FIELDS, enums: PETS_JSON_ENUMS, values: PETS_JSON_VALUES }, input: 3, output: 2 }
-    let reply = connectrpc.call_method(client.base_url, "pets.v1.Pets/Match", messages, pets.v1.MatchRequest.encode(request), options)?
+    let reply = connectrpc.call_method(client.base_url, "pets.v1.Pets/Match", messages, .Possible, pets.v1.MatchRequest.encode(request), options)?
     connectrpc.decode_reply(move reply, { bytes, limits => try pets.v1.GetPetRequest.decode(bytes, limits) })?
 }
 
@@ -188,7 +189,7 @@ pub fn serve_shop(
     let .Some(route) = req.route_pattern() else { return .None }
     if route.ends_with("/pets.v1.Shop/PriceOf") {
         let messages = connectrpc.Messages { schema: connectrpc.json.Schema { messages: PETS_JSON_MESSAGES, fields: PETS_JSON_FIELDS, enums: PETS_JSON_ENUMS, values: PETS_JSON_VALUES }, input: 4, output: 1 }
-        return .Some(connectrpc.serve_method(req, options, messages, { call, body => try answer_shop_price_of(mut call, body) }))
+        return .Some(connectrpc.serve_method(req, options, messages, .Possible, { call, body => try answer_shop_price_of(mut call, body) }))
     }
     .None
 }
@@ -207,6 +208,6 @@ pub fn ShopClient.price_of(
     options: connectrpc.CallOptions = connectrpc.CallOptions {},
 ) -> connectrpc.Reply<money.Price> needs { http.Client } fails { connectrpc.CallFailure } {
     let messages = connectrpc.Messages { schema: connectrpc.json.Schema { messages: PETS_JSON_MESSAGES, fields: PETS_JSON_FIELDS, enums: PETS_JSON_ENUMS, values: PETS_JSON_VALUES }, input: 4, output: 1 }
-    let reply = connectrpc.call_method(client.base_url, "pets.v1.Shop/PriceOf", messages, pets.v1.Pet.encode(request), options)?
+    let reply = connectrpc.call_method(client.base_url, "pets.v1.Shop/PriceOf", messages, .Possible, pets.v1.Pet.encode(request), options)?
     connectrpc.decode_reply(move reply, { bytes, limits => try money.Price.decode(bytes, limits) })?
 }

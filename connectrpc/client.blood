@@ -20,6 +20,10 @@ pub struct CallOptions {
     /// How request messages are compressed. Only choose what the server is known to read, or the call fails
     /// `Unimplemented`. Answers may be compressed either way.
     pub compression: Compression = .Identity,
+    /// The longest URL, in bytes, for a call sent as a GET request, which caches can answer. Only a generated client's
+    /// unary methods that the schema marks `NO_SIDE_EFFECTS` are sent so. All else is a POST, as is a call whose
+    /// URL would be longer. Zero turns GET off. Servers and proxies commonly take about 8,000 bytes.
+    pub max_get_url_bytes: u64 = 0,
 }
 
 /// A successful call: the message and the response's metadata. [[unary]] returns the message's bytes,
@@ -48,7 +52,18 @@ pub fn unary(
     move message: Vec<u8>,
     options: CallOptions = CallOptions {},
 ) -> Reply<Vec<u8>> needs { http.Client } fails { CallFailure } {
-    let req = try { unary_request(base_url, procedure, compress(options.compression, message), options)? } catch {
+    send_unary(base_url, procedure, .Possible, message, options)?
+}
+
+/// [[unary]], as a GET when `effects` and `options` allow it.
+priv fn send_unary(
+    base_url: str,
+    procedure: str,
+    effects: SideEffects,
+    message: [u8],
+    options: CallOptions,
+) -> Reply<Vec<u8>> needs { http.Client } fails { CallFailure } {
+    let req = try { unary_request(base_url, procedure, effects, compress(options.compression, message), options)? } catch {
         e => fail CallFailure { error: Error.new(.InvalidArgument, std.text.show(e)) },
     }
     let res = try { http.Client.execute(req)? } catch {
@@ -66,28 +81,50 @@ pub fn unary(
 priv fn unary_request(
     base_url: str,
     procedure: str,
+    effects: SideEffects,
     move message: Vec<u8>,
     options: CallOptions,
 ) -> http.ClientRequest fails { http.InvalidHeader } {
-    let req = request(base_url, procedure, move message, options)?.with_max_response_bytes(compressed_limit(options.max_response_bytes))
+    let url: Option<str> = if effects == .Never { get_url(base_url, procedure, message, options) } else { .None }
+    let unlimited = match url {
+        .Some(url) => get_request(url, options)?,
+        .None => request(base_url, procedure, move message, options)?,
+    }
+    let req = (move unlimited).with_max_response_bytes(compressed_limit(options.max_response_bytes))
     req.headers.set("accept-encoding", READABLE)?
-    if options.compression != .Identity { req.headers.set(HEADER_ENCODING, options.compression.wire_name())? }
+    if req.method == .Post && options.compression != .Identity { req.headers.set(HEADER_ENCODING, options.compression.wire_name())? }
     req
 }
 
-/// What the requests of every kind of call share.
+priv fn get_request(url: str, options: CallOptions) -> http.ClientRequest fails { http.InvalidHeader } {
+    let req = with_call_options(http.ClientRequest.get(url), options)?
+    // The URL says what these would.
+    for name in ["content-type", HEADER_ENCODING, HEADER_VERSION] { req.headers.remove(name) }
+    req
+}
+
+priv fn procedure_url(base_url: str, procedure: str) -> str {
+    let base = if base_url.ends_with("/") { base_url[0..base_url.len() - 1] } else { base_url }
+    "${base}/${procedure}"
+}
+
+/// What the POST requests of every kind of call share.
 priv fn request(
     base_url: str,
     procedure: str,
     move message: Vec<u8>,
     options: CallOptions,
 ) -> http.ClientRequest fails { http.InvalidHeader } {
-    let base = if base_url.ends_with("/") { base_url[0..base_url.len() - 1] } else { base_url }
-    let req = http.ClientRequest.post("${base}/${procedure}")
-        .with_bytes_body(move message)
-    req.headers = options.headers.clone()
+    let req = with_call_options(http.ClientRequest.post(procedure_url(base_url, procedure)).with_bytes_body(move message), options)?
     req.headers.set("content-type", options.codec.content_type())?
     req.headers.set(HEADER_VERSION, PROTOCOL_VERSION)?
+    req
+}
+
+/// `unsent` with the caller's metadata and timeout.
+priv fn with_call_options(move unsent: http.ClientRequest, options: CallOptions) -> http.ClientRequest fails { http.InvalidHeader } {
+    let req = move unsent
+    req.headers = options.headers.clone()
     if options.timeout_ms is .Some(ms) {
         req.headers.set(HEADER_TIMEOUT, "${if ms > MAX_TIMEOUT_MS { MAX_TIMEOUT_MS } else { ms }}")?
         // Zero means "no limit" to the HTTP client, and "already expired" to Connect.
@@ -99,7 +136,7 @@ priv fn request(
 
 /// The message in `res`, or the error it holds.
 priv fn read_answer(res: http.ClientResponse, options: CallOptions) -> Vec<u8> fails { Error } {
-    let .Some(compression) = named_compression(res.headers, HEADER_ENCODING) else { fail unrequested_compression(res.headers, HEADER_ENCODING) }
+    let .Some(compression) = named_compression(header_text(res.headers, HEADER_ENCODING)) else { fail unrequested_compression(res.headers, HEADER_ENCODING) }
     let body = read_compressed_response(compression, res.body, options.max_response_bytes)?
     if response_error(res, body, options.codec) is .Some(error) { fail error }
     body

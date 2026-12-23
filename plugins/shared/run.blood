@@ -19,6 +19,8 @@ pub struct Request {
     /// Those files, and everything they import.
     pub schema: proto.gen.Schema,
     pub renamed: Renamed,
+    /// The methods marked `NO_SIDE_EFFECTS`, such as `acme.v1.Pets/GetPet`.
+    pub without_side_effects: Set<str>,
 }
 
 /// A file to write.
@@ -69,12 +71,29 @@ pub fn read_request(move request: plugin.CodeGeneratorRequest) -> Request fails 
     let plugin.CodeGeneratorRequest { file_to_generate: asked, parameter, proto_file: file, .. } = move request
     if !parameter.is_empty() { fail Refusal { why: "unknown option \"${parameter}\"; this plugin has none" } }
     let renamed = rename_unknown(mut file)
+    let without_side_effects = methods_without_side_effects(file)
     let built = proto.gen.build_schema_from_descriptor(plugin.FileDescriptorSet { file }.encode())
     let .Some(schema) = built.schema else { fail Refusal { why: proto.gen.render_diagnostics(built.diagnostics) } }
     for path in asked {
         if schema.file(path) is .None { fail Refusal { why: "${path} was asked for but not sent" } }
     }
-    Request { asked, schema, renamed }
+    Request { asked, schema, renamed, without_side_effects }
+}
+
+priv const NO_SIDE_EFFECTS: i32 = 1
+
+/// Blood's schema model leaves this option out.
+priv fn methods_without_side_effects(files: [plugin.FileDescriptorProto]) -> Set<str> {
+    let out: Set<str> = Set.new<str>()
+    for file in files {
+        for service in file.service {
+            for method in service.method {
+                let .Some(options) = method.options else { continue }
+                if options.idempotency_level == NO_SIDE_EFFECTS { let _ = out.insert("${within(file.package, service.name)}/${method.name}") }
+            }
+        }
+    }
+    out
 }
 
 /// The first line of a generated file.
