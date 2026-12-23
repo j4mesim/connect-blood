@@ -1,0 +1,129 @@
+/// How a stream is laid out in a body: a byte of flags and a 32-bit length before each message, and one last frame
+/// of JSON with the trailers and any error.
+namespace connectrpc
+
+priv const FRAME_HEADER: u64 = 5
+priv const FLAG_COMPRESSED: u8 = 1
+priv const FLAG_END: u8 = 2
+
+@derive(Copy)
+priv struct FrameHeader { flags: u8, len: u64 }
+
+/// The header at the start of `bytes`, or `None` when it hasn't all arrived.
+priv fn frame_header(bytes: [u8]) -> Option<FrameHeader> {
+    if bytes.len() < FRAME_HEADER { return .None }
+    .Some(FrameHeader { flags: bytes[0], len: std.bytes.load_u32_be(bytes, 1).to_u64() })
+}
+
+/// Appends a frame. `data` must be shorter than 4 GiB.
+priv fn push_frame(mut out: Vec<u8>, flags: u8, data: [u8]) {
+    out.push_byte(flags)
+    out.push_u32_be(data.len().to_u32())
+    out.push_bytes(data)
+}
+
+/// How a stream ended.
+priv struct StreamEnd { error: Option<Error> = .None, trailers: http.ClientHeaders = http.ClientHeaders.new() }
+
+priv fn end_to_json(end: StreamEnd) -> str {
+    let out: str = "{"
+    if end.error is .Some(e) {
+        out.push("\"error\":")
+        out.push(e.to_json())
+    }
+    let entries = end.trailers.entries()
+    if !entries.is_empty() {
+        if end.error is .Some(_) { out.push(",") }
+        out.push("\"metadata\":{")
+        let written: Vec<str> = []
+        for h in entries {
+            let name = std.text.ascii_lower_str(h.name)
+            let seen = false
+            for prev in written { if prev == name { seen = true } }
+            if seen { continue }
+            if !written.is_empty() { out.push(",") }
+            out.push(std.json.encode(name))
+            out.push(":")
+            out.push(std.json.encode(end.trailers.get_all(name)))
+            written.push(name)
+        }
+        out.push("}")
+    }
+    out.push("}")
+    out
+}
+
+/// Reads the last frame. `None` means it isn't what Connect puts there.
+priv fn end_from_json(json: [u8]) -> Option<StreamEnd> {
+    let end: Option<StreamEnd> = try parse_end(json)
+    end
+}
+
+/// The error object at `doc`. Details that can't be read are skipped rather than losing the error.
+priv fn stream_error_at(doc: std.json.Cursor, fallback: Code) -> Error fails { std.json.Bad, std.Malformed } {
+    if doc.kind()? != .Object { fail std.Malformed { at: 0 } }
+    let code: Code = fallback
+    if doc.opt_field("code")? is .Some(field) {
+        if field.kind()? == .Str { code = Code.from_wire(field.as_str()?) ?? fallback }
+    }
+    let message: str = ""
+    if doc.opt_field("message")? is .Some(field) {
+        if field.kind()? == .Str { message = field.as_str()? }
+    }
+    let error = Error { code, message }
+    if doc.opt_field("details")? is .Some(details) {
+        if details.kind()? == .Array {
+            while details.next_elem()? is .Some(item) {
+                if item.kind()? != .Object { continue }
+                let .Some(type_field) = item.opt_field("type")? else { continue }
+                let .Some(value_field) = item.opt_field("value")? else { continue }
+                if type_field.kind()? != .Str || value_field.kind()? != .Str { continue }
+                let encoded = value_field.as_str()?
+                let decoded: Option<Vec<u8>> = try {
+                    .Some(std.enc.base64_decode_vec_with(encoded, .Standard, .Lenient)?)
+                } catch { std.Malformed { .. } => .None }
+                match decoded {
+                    .Some(value) => error.details.push(ErrorDetail { type_name: type_field.as_str()?, value: move value }),
+                    .None => (),
+                }
+            }
+        }
+    }
+    error
+}
+
+priv fn parse_end(json: [u8]) -> StreamEnd fails { std.json.Bad, std.Malformed } {
+    let doc = std.json.Cursor.new(json)
+    if doc.kind()? != .Object { fail std.Malformed { at: 0 } }
+    let end = StreamEnd {}
+    if doc.opt_field("error")? is .Some(error) {
+        if error.kind()? == .Object {
+            end.error = .Some(stream_error_at(error, .Unknown)?)
+        } else if error.kind()? != .Null {
+            fail std.Malformed { at: 0 }
+        }
+    }
+    if doc.opt_field("metadata")? is .Some(metadata) {
+        if metadata.kind()? == .Object {
+            while metadata.next_field()? is .Some(field) {
+                let name = field.key_str()?
+                if field.value.kind()? != .Array { continue }
+                let values = field.value
+                while values.next_elem()? is .Some(value) {
+                    let text: Option<str> = match value.kind()? {
+                        .Null => .Some(""),
+                        .Str => match (try value.as_str()) {
+                            .Ok(text) => .Some(text),
+                            .Err(_) => .None,
+                        },
+                        _ => .None,
+                    }
+                    if text is .Some(value_text) {
+                        if http.is_valid_header(name, value_text) { end.trailers.append(name, value_text) ?? () }
+                    }
+                }
+            }
+        }
+    }
+    end
+}

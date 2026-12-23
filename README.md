@@ -7,7 +7,7 @@
 
 | Supported | Not yet |
 |---|---|
-| Unary calls, binary Protobuf and JSON, errors with details, headers and trailers, timeouts, size limits | Streaming, compression, GET requests |
+| Unary and streaming calls, binary Protobuf and JSON, errors with details, headers and trailers, timeouts, size limits | Compression, GET requests, answering a stream piece by piece, both sides streaming at once |
 
 It works with Blood 0.0.19 and proto3 schemas.
 
@@ -36,7 +36,7 @@ Each schema's messages go in `.pb.blood` and its services in `.connect.blood`, i
 
 ```blood
 deps: [
-    Dep { name: "connectrpc", source: .Git { url: "https://github.com/j4mesim/connect-blood", tag: "v0.1.0", path: "connectrpc" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    Dep { name: "connectrpc", source: .Git { url: "https://github.com/j4mesim/connect-blood", tag: "v0.2.0", path: "connectrpc" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     Dep { name: "proto", source: .Blood, caps: [] }
 ]
@@ -77,7 +77,16 @@ layer Site: http.App needs { pets.v1.connect.Pets, std.sys.Clock } {
 
 - **Metadata.** Read `call.request_headers`; write `call.response_headers` and `call.response_trailers`. Both are sent whether the handler returns or fails.
 - **Timeouts.** A handler runs to completion on the server's thread. If the client's timeout has passed by then, the client gets `deadline_exceeded` instead of the result. Between slow steps, `call.check_deadline()?` stops early.
-- **Size limit.** `max_request_bytes` (4 MiB) answers `resource_exhausted`. `http.Config.max_body` (1 MiB by default) applies first and answers a plain 413, so raise it above `max_request_bytes`.
+- **Size limit.** `max_request_bytes` (4 MiB) limits each request message and answers `resource_exhausted`. `http.Config.max_body` (1 MiB by default) applies first to the whole request body and answers a plain 413, so raise it above `max_request_bytes`, and above the whole stream for a method that takes many messages. A streaming answer is held up to `max_stream_bytes` (64 MiB), so the client must also read it within `http.Config.write_ms` (30 s by default).
+- **Streaming.** A method that answers with a stream gets a sender instead of returning a message, and one that takes a stream gets every request message in a slice:
+
+  ```blood
+  fn watch_pets(mut call: connectrpc.ServerCall, request: pets.v1.GetPetRequest, mut out: pets.v1.connect.PetsWatchPetsSender) fails { connectrpc.Error } {
+      for name in ["Rex", "Tom"] { out.send(pets.v1.Pet { pet_id: request.pet_id, name: name.clone() })? }
+  }
+  ```
+
+  The request arrives in full before the handler runs, and the client gets every answer when the handler returns. `max_stream_bytes` (64 MiB) limits what is held until then. A failure is sent after the messages that came before it.
 - **JSON.** Every server answers `application/json` requests in JSON. Fields and enum names the schema doesn't have are ignored.
 
 ## Client
@@ -92,16 +101,26 @@ The options may be left out. `reply` also has the response's `headers` and `trai
 
 A failed call raises `connectrpc.CallFailure`: an `error` with a code, message and details, plus any response headers and trailers. When a proxy or another server answers instead, the code comes from the HTTP status.
 
+- **Streaming.** A method that answers with a stream returns one to read and close:
+
+  ```blood
+  let pets = client.watch_pets(pets.v1.GetPetRequest { pet_id: 7 })?
+  defer pets.close()
+  while pets.next()? is .Some(pet) { std.sys.Stdio.eprintln(pet.name) }
+  ```
+
+  Messages arrive as the server sends them with `http.Client.Live` or `http.Client.Reactor`; `http.ClientFetch` waits for the whole answer and buffers it under `max_stream_bytes`. A method that takes a stream is given a slice, sent in one go. The server's trailers are in `pets.replies.trailers` once the stream has ended.
+- **Limits.** `max_response_bytes` (4 MiB) limits each response message. `max_stream_bytes` (64 MiB) limits a whole stream, including the framing and end frame. Past either a call fails `resource_exhausted`.
 - **JSON.** `CallOptions { codec: .Json }` sends and asks for JSON instead of binary Protobuf.
 - **Cancelling.** Cancelling the enclosing task scope ends the call with `Canceled`.
-- **No timeout.** Without `timeout_ms`, `http.ClientTimeout`'s defaults still end a stalled call.
+- **No timeout.** Without `timeout_ms`, `http.ClientTimeout`'s defaults still end a stalled unary call and a call that takes a stream but answers once. A method that answers with a stream may stay quiet for as long as its server likes.
 
 ## Good to know
 
 - An enum value named `UNKNOWN` becomes the variant `UnknownValue`, because `Unknown(i32)` holds numbers the schema doesn't list.
-- Streaming methods are left out, and a comment in the generated file names each one.
+- Both sides of a call can't stream at once: that needs HTTP/2, which Blood's `http` package doesn't serve apps over yet. A bidirectional method works when the client sends everything first.
 - Header names ending in `-bin` carry unpadded base64, which this package passes through. Write one with `std.enc.base64_str(bytes, .StandardNoPad)`, and read one with `std.enc.base64_decode_vec_with(text, .Standard, .Lenient)`, since a peer may pad it.
-- `connectrpc.serve_unary` and `connectrpc.unary` work without generated code. They take and return binary message bytes.
+- `connectrpc.serve_unary` and `connectrpc.unary` work without generated code, and `connectrpc.serve_stream` and `connectrpc.open_stream` do for streams. They take and return binary message bytes.
 
 ## Work on it
 

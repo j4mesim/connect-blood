@@ -1,15 +1,38 @@
-/// The conformance service's unary methods, served by `bproto --connect`'s generated code.
+/// The conformance service, served by the generated code.
 namespace connectrpc.conformance
 
 priv layer Conformance: connectrpc.conformance.v1.connect.ConformanceService needs { std.sys.Clock } {
     fn unary(mut call: connectrpc.ServerCall, request: connectrpc.conformance.v1.UnaryRequest) -> connectrpc.conformance.v1.UnaryResponse fails { connectrpc.Error } {
         let echo = to_any("connectrpc.conformance.v1.UnaryRequest", connectrpc.conformance.v1.UnaryRequest.encode(request))
-        connectrpc.conformance.v1.UnaryResponse { payload: .Some(answer(mut call, echo, request.response_definition)?) }
+        connectrpc.conformance.v1.UnaryResponse { payload: .Some(answer(mut call, [echo], request.response_definition)?) }
     }
 
     fn idempotent_unary(mut call: connectrpc.ServerCall, request: connectrpc.conformance.v1.IdempotentUnaryRequest) -> connectrpc.conformance.v1.IdempotentUnaryResponse fails { connectrpc.Error } {
         let echo = to_any("connectrpc.conformance.v1.IdempotentUnaryRequest", connectrpc.conformance.v1.IdempotentUnaryRequest.encode(request))
-        connectrpc.conformance.v1.IdempotentUnaryResponse { payload: .Some(answer(mut call, echo, request.response_definition)?) }
+        connectrpc.conformance.v1.IdempotentUnaryResponse { payload: .Some(answer(mut call, [echo], request.response_definition)?) }
+    }
+
+    fn client_stream(mut call: connectrpc.ServerCall, requests: [connectrpc.conformance.v1.ClientStreamRequest]) -> connectrpc.conformance.v1.ClientStreamResponse fails { connectrpc.Error } {
+        let echoes: Vec<google.protobuf.Any> = []
+        for r in requests { echoes.push(to_any("connectrpc.conformance.v1.ClientStreamRequest", connectrpc.conformance.v1.ClientStreamRequest.encode(r))) }
+        let definition: Option<connectrpc.conformance.v1.UnaryResponseDefinition> = if requests.is_empty() { .None } else { requests[0].response_definition.clone() }
+        connectrpc.conformance.v1.ClientStreamResponse { payload: .Some(answer(mut call, echoes, definition)?) }
+    }
+
+    fn server_stream(mut call: connectrpc.ServerCall, request: connectrpc.conformance.v1.ServerStreamRequest, mut out: connectrpc.conformance.v1.connect.ConformanceServiceServerStreamSender) fails { connectrpc.Error } {
+        let echo = to_any("connectrpc.conformance.v1.ServerStreamRequest", connectrpc.conformance.v1.ServerStreamRequest.encode(request))
+        answer_stream(mut call, [echo], request.response_definition, { move payload =>
+            try out.send(connectrpc.conformance.v1.ServerStreamResponse { payload: .Some(payload) })
+        })?
+    }
+
+    fn bidi_stream(mut call: connectrpc.ServerCall, requests: [connectrpc.conformance.v1.BidiStreamRequest], mut out: connectrpc.conformance.v1.connect.ConformanceServiceBidiStreamSender) fails { connectrpc.Error } {
+        let echoes: Vec<google.protobuf.Any> = []
+        for r in requests { echoes.push(to_any("connectrpc.conformance.v1.BidiStreamRequest", connectrpc.conformance.v1.BidiStreamRequest.encode(r))) }
+        let definition: Option<connectrpc.conformance.v1.StreamResponseDefinition> = if requests.is_empty() { .None } else { requests[0].response_definition.clone() }
+        answer_stream(mut call, echoes, definition, { move payload =>
+            try out.send(connectrpc.conformance.v1.BidiStreamResponse { payload: .Some(payload) })
+        })?
     }
 
     fn unimplemented(mut _call: connectrpc.ServerCall, _request: connectrpc.conformance.v1.UnimplementedRequest) -> connectrpc.conformance.v1.UnimplementedResponse fails { connectrpc.Error } {
@@ -52,33 +75,64 @@ priv fn run_server() needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.C
 /// Answers as the request's own `definition` asks, echoing what arrived.
 priv fn answer(
     mut call: connectrpc.ServerCall,
-    move echo: google.protobuf.Any,
+    requests: [google.protobuf.Any],
     definition: Option<connectrpc.conformance.v1.UnaryResponseDefinition>,
 ) -> connectrpc.conformance.v1.ConformancePayload needs { std.sys.Clock } fails { connectrpc.Error } {
-    let info = connectrpc.conformance.v1.ConformancePayload_RequestInfo {
-        request_headers: from_headers(call.request_headers),
-        timeout_ms: match call.timeout_ms { .Some(ms) => .Some(ms.to_i64()), .None => .None },
-        requests: [echo],
-    }
+    let info = request_info(call, requests)
     let data: Vec<u8> = []
     if definition is .Some(d) {
         add_headers(mut call.response_headers, d.response_headers)
         add_headers(mut call.response_trailers, d.response_trailers)
         wait(call, d.response_delay_ms.to_u64())
         match d.response {
-            .Some(.Error(e)) => {
-                let details = to_details(e.details)
-                details.push(connectrpc.ErrorDetail {
-                    type_name: "connectrpc.conformance.v1.ConformancePayload.RequestInfo",
-                    value: connectrpc.conformance.v1.ConformancePayload_RequestInfo.encode(info),
-                })
-                fail connectrpc.Error { code: to_code(e.code), message: e.message.clone() ?? "", details }
-            },
+            .Some(.Error(e)) => fail to_error(e, .Some(info)),
             .Some(.ResponseData(bytes)) => data = bytes.clone(),
             .None => (),
         }
     }
     connectrpc.conformance.v1.ConformancePayload { data, request_info: .Some(info) }
+}
+
+/// Sends the messages that the request's own `definition` asks for. The first one, or else the error, echoes what arrived.
+priv fn answer_stream(
+    mut call: connectrpc.ServerCall,
+    requests: [google.protobuf.Any],
+    definition: Option<connectrpc.conformance.v1.StreamResponseDefinition>,
+    send: |move connectrpc.conformance.v1.ConformancePayload| -> Result<(), connectrpc.Error>,
+) needs { std.sys.Clock } fails { connectrpc.Error } {
+    let .Some(d) = definition else { return }
+    add_headers(mut call.response_headers, d.response_headers)
+    add_headers(mut call.response_trailers, d.response_trailers)
+    let info: Option<connectrpc.conformance.v1.ConformancePayload_RequestInfo> = .Some(request_info(call, requests))
+    for data in d.response_data {
+        wait(call, d.response_delay_ms.to_u64())
+        call.check_deadline()?
+        send(connectrpc.conformance.v1.ConformancePayload { data: data.clone(), request_info: info.clone() })?
+        info = .None
+    }
+    if d.error is .Some(e) { fail to_error(e, info) }
+}
+
+priv fn request_info(call: connectrpc.ServerCall, requests: [google.protobuf.Any]) -> connectrpc.conformance.v1.ConformancePayload_RequestInfo {
+    connectrpc.conformance.v1.ConformancePayload_RequestInfo {
+        request_headers: from_headers(call.request_headers),
+        timeout_ms: match call.timeout_ms { .Some(ms) => .Some(ms.to_i64()), .None => .None },
+        requests: requests.to_vec(),
+    }
+}
+
+priv fn to_error(
+    e: connectrpc.conformance.v1.Error,
+    info: Option<connectrpc.conformance.v1.ConformancePayload_RequestInfo>,
+) -> connectrpc.Error {
+    let details = to_details(e.details)
+    if info is .Some(i) {
+        details.push(connectrpc.ErrorDetail {
+            type_name: "connectrpc.conformance.v1.ConformancePayload.RequestInfo",
+            value: connectrpc.conformance.v1.ConformancePayload_RequestInfo.encode(i),
+        })
+    }
+    connectrpc.Error { code: to_code(e.code), message: e.message.clone() ?? "", details }
 }
 
 /// Sleeps for `ms`, or until the call's deadline when that comes first.

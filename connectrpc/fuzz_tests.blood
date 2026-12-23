@@ -190,3 +190,107 @@ test "fuzz: the client gives every response a message or the right code" (seed: 
         }
     }
 }
+
+test "fuzz: the end of a stream survives JSON" (seed: u64) {
+    verify.property(name: "connect_stream_end", seed: seed + 1, trials: TRIALS) { mut t =>
+        let end = StreamEnd {}
+        if t.bool() { end.error = .Some(draw_error(mut t)) }
+        for _i in 0..t.pick(5) { end.trailers.append(NAMES[t.pick(NAMES.len)], "${t.pick(100)}\"\\") ?? () }
+        match end_from_json(end_to_json(end)) {
+            .Some(read) => {
+                let same = read.error == end.error && read.trailers.entries().len() == end.trailers.entries().len()
+                for name in NAMES { if read.trailers.get_all(name) != end.trailers.get_all(name) { same = false } }
+                same
+            },
+            .None => false,
+        }
+    }
+}
+
+priv layer FuzzStream: http.App needs { std.sys.Clock } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { b.add(.Post, "/s/S", 0)? }
+    fn handle(mut req: http.Request) -> http.Response {
+        let messages = Messages { schema: connectrpc.json.Schema { messages: MESSAGES, fields: FIELDS, enums: ENUMS, values: VALUES }, input: 0, output: 1 }
+        serve_stream(req, ServerOptions { max_request_bytes: LIMIT }, messages, .Many, { _call, received, move sender =>
+            let out = sender
+            let result: Result<(), Error> = try {
+                for message in received { out.send(messages, message)? }
+                .Ok(())
+            } catch { e => .Err(e) }
+            (move out, result)
+        })
+    }
+}
+
+/// Frames as [[split_frames]] would put them back, or the code of the first thing wrong with them.
+priv fn plain_frames(body: [u8]) -> Result<Vec<Vec<u8>>, Code> {
+    let out: Vec<Vec<u8>> = []
+    let rest = body.to_vec()
+    while rest.len() > 0 {
+        if rest.len() < 5 { return .Err(.InvalidArgument) }
+        let len = ((rest[1].to_u64() * 256 + rest[2].to_u64()) * 256 + rest[3].to_u64()) * 256 + rest[4].to_u64()
+        if rest[0] != 0 { return .Err(.Internal) }
+        if len > LIMIT { return .Err(.ResourceExhausted) }
+        if rest.len() < 5 + len { return .Err(.InvalidArgument) }
+        out.push(rest[5..5 + len].to_vec())
+        rest = rest[5 + len..rest.len()].to_vec()
+    }
+    .Ok(out)
+}
+
+test "fuzz: a stream server echoes whole frames and names what is wrong with others" (seed: u64) {
+    provide { std.sys.Clock.Test, FuzzStream } {
+        verify.property(name: "connect_stream_server", seed: seed + 1, trials: TRIALS) { mut t =>
+            let body: Vec<u8> = []
+            for _i in 0..t.pick(4) { push_frame(mut body, if t.pick(12) == 0 { t.draw<u8>() } else { 0 }, t.bytes(LIMIT + 1)) }
+            if body.len() > 0 && t.pick(4) == 0 { body.truncate(t.pick(body.len()) + 1) }
+            let raw = std.bytes.Bytes.new()
+            raw.push_str("POST /s/S HTTP/1.1\r\nHost: a\r\nContent-Length: ${body.len()}\r\nContent-Type: application/connect+proto\r\n\r\n")
+            raw.push_bytes(body)
+            let res = http.call_raw(raw.view_of(), http.Config {})
+            let (sent, end) = split_frames(res.body)
+            match plain_frames(body) {
+                .Ok(want) => res.status == 200 && sent == want && end == "{}",
+                .Err(code) => res.status == 200 && sent.is_empty() && json_stream_code(end) == .Some(code),
+            }
+        }
+    }
+}
+
+priv fn json_stream_code(end: str) -> Option<Code> {
+    match end_from_json(end) {
+        .Some(e) => match e.error { .Some(error) => .Some(error.code), .None => .None },
+        .None => .None,
+    }
+}
+
+priv fn fuzz_read() -> (Vec<Vec<u8>>, Option<Code>) needs { http.Client } {
+    let (got, failure) = read_all(CallOptions {}, "s/S")
+    (got, code_of(failure))
+}
+
+test "fuzz: a client reads any body without inventing messages" (seed: u64) {
+    verify.property(name: "connect_stream_client", seed: seed + 1, trials: TRIALS) { mut t =>
+        let whole: Vec<Vec<u8>> = []
+        let body: Vec<u8> = []
+        for _i in 0..t.pick(4) {
+            let message = t.bytes(12)
+            push_frame(mut body, 0, message)
+            whole.push(message)
+        }
+        let error: Option<Error> = if t.bool() { .Some(draw_error(mut t)) } else { .None }
+        let want: Option<Code> = match error { .Some(e) => .Some(e.code), .None => .None }
+        push_frame(mut body, FLAG_END, end_to_json(StreamEnd { error }))
+        let cut = t.pick(3) == 0
+        if cut { body.truncate(t.pick(body.len())) }
+        let headers = http.ClientHeaders.new()
+        headers.append("content-type", "application/connect+proto") ?? ()
+        let route = http.StubRoute.ok(.Post, .Exact { path: "/s/S" }, 200, move headers, body)
+        provide { http.Client.Stub(http.ClientStubConfig.empty().with_chunk_size(t.pick(9)).with_route(move route)) } {
+            let (got, code) = fuzz_read()
+            let prefix = got.len() <= whole.len()
+            for i in 0..got.len() { if prefix && got[i] != whole[i] { prefix = false } }
+            if cut { prefix && code == .Some(.Internal) } else { got == whole && code == want }
+        }
+    }
+}

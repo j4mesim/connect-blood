@@ -1,15 +1,18 @@
-/// Serving unary calls from an ordinary `http.App`.
+/// Serving calls from an ordinary `http.App`.
 namespace connectrpc
 
-/// Limits for [[serve_unary]].
+/// Limits for a server.
 @derive(Copy)
 pub struct ServerOptions {
     /// The largest request message, in bytes. Past it a call fails `ResourceExhausted`. Set the HTTP
     /// server's `max_body` higher, or it answers a plain 413 first.
     pub max_request_bytes: u64 = 4_194_304,
+    /// The largest answer to a streaming call, in bytes. The whole answer is held in memory until the handler
+    /// returns, so past it [[Sender.send]] fails `ResourceExhausted`.
+    pub max_stream_bytes: u64 = 67_108_864,
 }
 
-/// One unary call as its handler sees it: the request's metadata, and the metadata to answer with.
+/// One call as its handler sees it: the request's metadata, and the metadata to answer with.
 /// The response metadata is sent whether the handler returns or fails.
 pub struct ServerCall {
     pub request_headers: http.ClientHeaders,
@@ -51,12 +54,13 @@ priv fn serve(
     handler: |mut ServerCall, [u8]| -> Result<Vec<u8>, Error>,
 ) -> http.Response needs { std.sys.Clock } {
     if req.method() != .Post { return http.Response.wrong_method("POST") }
-    if !is_codec(req.header("content-type") ?? "", codec) {
+    if !is_codec(req.header("content-type") ?? "", codec.content_type(), codec) {
         return http.Response.empty(415).with_header("Accept-Post", accepted)
     }
     let call = ServerCall { request_headers: request_headers(req) }
     let result: Result<Vec<u8>, Error> = try {
-        accept(mut call, req.body_bytes(), options)?
+        accept(mut call, HEADER_ENCODING)?
+        if req.body_bytes().len() > options.max_request_bytes { fail request_too_large() }
         let answer = handler(mut call, req.body_bytes())
         call.check_deadline()?
         move answer
@@ -65,7 +69,7 @@ priv fn serve(
         .Ok(message) => http.Response.bytes(200, move message).with_content_type(codec.content_type()),
         .Err(e) => error_response(e),
     }
-    with_metadata(move response, call)
+    with_trailers(with_headers(move response, call), call)
 }
 
 /// `e` as an HTTP response, for a failure found before [[serve_unary]], such as in middleware.
@@ -73,13 +77,15 @@ pub fn error_response(e: Error) -> http.Response {
     http.Response.text(e.code.http_status(), e.to_json()).with_content_type(CONTENT_TYPE_JSON)
 }
 
-/// Checks the protocol headers and the size, and starts the deadline.
-priv fn accept(mut call: ServerCall, body: [u8], options: ServerOptions) needs { std.sys.Clock } fails { Error } {
+priv fn request_too_large() -> Error { Error.new(.ResourceExhausted, "request message is larger than the server allows") }
+
+/// Checks the protocol headers and starts the deadline. `encoding_header` names the messages' compression.
+priv fn accept(mut call: ServerCall, encoding_header: str) needs { std.sys.Clock } fails { Error } {
     let version = call.request_headers.get(HEADER_VERSION) ?? PROTOCOL_VERSION
     if version != PROTOCOL_VERSION {
         fail Error.new(.InvalidArgument, "connect-protocol-version must be \"1\"")
     }
-    let encoding = call.request_headers.get("content-encoding") ?? "identity"
+    let encoding = call.request_headers.get(encoding_header) ?? "identity"
     if !encoding.eq_ignore_ascii_case("identity") {
         fail Error.new(.Unimplemented, "unknown compression: supported encodings are identity")
     }
@@ -93,9 +99,6 @@ priv fn accept(mut call: ServerCall, body: [u8], options: ServerOptions) needs {
         }
     }
     call.check_deadline()?
-    if body.len() > options.max_request_bytes {
-        fail Error.new(.ResourceExhausted, "request message is larger than the server allows")
-    }
 }
 
 /// Every request header, in order. The HTTP parser has already checked each line.
@@ -133,13 +136,25 @@ priv fn line_end(rx: [u8], at: u64, end: u64) -> u64 {
     end
 }
 
-priv fn with_metadata(move response: http.Response, call: ServerCall) -> http.Response {
+/// The headers that describe the body this package writes, so no handler may set them.
+priv const BODY_HEADERS: [str; 3] = ["content-type", HEADER_ENCODING, HEADER_STREAM_ENCODING]
+
+priv fn describes_body(name: str) -> bool {
+    for own in BODY_HEADERS { if name.eq_ignore_ascii_case(own) { return true } }
+    false
+}
+
+priv fn with_headers(move response: http.Response, call: ServerCall) -> http.Response {
     let out = response
     for h in call.response_headers.entries() {
-        // These two describe the body this package wrote.
-        if h.name.eq_ignore_ascii_case("content-type") || h.name.eq_ignore_ascii_case("content-encoding") { continue }
+        if describes_body(h.name) { continue }
         out = (move out).with_added_header(h.name, std.text.from_utf8_lossy(h.value))
     }
+    out
+}
+
+priv fn with_trailers(move response: http.Response, call: ServerCall) -> http.Response {
+    let out = response
     for h in call.response_trailers.entries() {
         out = (move out).with_added_header("${TRAILER_PREFIX}${h.name}", std.text.from_utf8_lossy(h.value))
     }

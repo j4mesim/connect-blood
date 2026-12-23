@@ -4,8 +4,8 @@ namespace mutants
 priv const JSON_MUTANTS: [Mutant; 40] = [
     Mutant { bug: "takes JSON in any charset", file: "metadata", from: "{ return false }\n    }\n    true", to: "{}\n    }\n    true" },
     Mutant { bug: "blames the client for an answer that has no JSON", file: "typed", from: "Error.new(.Internal, \"can't write", to: "Error.new(.InvalidArgument, \"can't write" },
-    Mutant { bug: "answers JSON with the request's message type", file: "typed", from: "messages.output, answer)) {\n                    .Ok", to: "messages.input, answer)) {\n                    .Ok" },
-    Mutant { bug: "drops the metadata of a malformed JSON response", file: "typed", from: "$${e.message()}\")\n            fail CallFailure { error, headers, trailers }", to: "$${e.message()}\")\n            fail CallFailure { error }" },
+    Mutant { bug: "answers JSON with the request's message type", file: "typed", from: "write_message(messages, messages.output, codec", to: "write_message(messages, messages.input, codec" },
+    Mutant { bug: "drops the metadata of a malformed JSON response", file: "typed", from: ".Err(error) => fail CallFailure { error, headers, trailers },", to: ".Err(error) => fail CallFailure { error }," },
     Mutant { bug: "ignores a field given twice", dir: "connectrpc/json", file: "from_json", from: "if seen[row - first] {", to: "if false {" },
     Mutant { bug: "ignores two members of one oneof", dir: "connectrpc/json", file: "from_json", from: "if seen[count + n.to_u64()] {", to: "if false {" },
     Mutant { bug: "reads null as a value", dir: "connectrpc/json", file: "from_json", from: "if null && (f.label is .Repeated", to: "if false && (f.label is .Repeated" },

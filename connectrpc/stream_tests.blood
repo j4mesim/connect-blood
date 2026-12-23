@@ -1,0 +1,483 @@
+/// Tests for streaming calls: the server through an in-memory `http.App`, the client over a stub that hands out a few
+/// bytes at a time. Messages are [[MESSAGES]]' `t.Ask` (`pet_id` as field 1) and `t.Answer` (a duration).
+namespace connectrpc
+
+priv const PROTO_STREAM: str = "content-type: application/connect+proto\r\n"
+
+priv fn framed(flags: u8, data: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    push_frame(mut out, flags, data)
+    out
+}
+
+priv fn joined(parts: [Vec<u8>]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for part in parts { out.push_bytes(part) }
+    out
+}
+
+/// Sends back a duration of as many seconds as each id, and stops with an error at id 9. Id 7 takes 50 ms.
+priv fn stream_back(mut call: ServerCall, requests: [Vec<u8>], mut out: Sender) needs { std.sys.Clock } fails { Error } {
+    let messages = Messages { schema: connectrpc.json.Schema { messages: MESSAGES, fields: FIELDS, enums: ENUMS, values: VALUES }, input: 0, output: 1 }
+    call.response_headers.append("x-count", "${requests.len()}") ?? ()
+    call.response_headers.append("connect-content-encoding", "br") ?? ()
+    call.response_trailers.append("X-Cost", "1") ?? ()
+    call.response_trailers.append("x-cost", "2") ?? ()
+    for request in requests {
+        if request == [0x08, 9] { fail Error.new(.NotFound, "no pet 9") }
+        if request == [0x08, 7] { std.sys.Clock.sleep(std.time.millis(50)) }
+        out.send(messages, request)?
+    }
+}
+
+priv layer Streams(requests: Requests, limit: u64): http.App needs { std.sys.Clock } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Post, "/t.Pets/Watch", 0)?
+        b.add(.Put, "/t.Pets/Watch", 1)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let messages = Messages { schema: connectrpc.json.Schema { messages: MESSAGES, fields: FIELDS, enums: ENUMS, values: VALUES }, input: 0, output: 1 }
+        let options = ServerOptions { max_request_bytes: 12, max_stream_bytes: limit }
+        serve_stream(req, options, messages, requests, { mut call, received, move sender =>
+            let out = sender
+            let result: Result<(), Error> = try stream_back(mut call, received, mut out)
+            (move out, result)
+        })
+    }
+}
+
+/// What `body` is answered with: the messages, and the JSON that ends the stream.
+priv fn watch(body: [u8], headers: str = PROTO_STREAM, requests: Requests = .Many, limit: u64 = 1000) -> (Vec<Vec<u8>>, str) needs { std.sys.Clock } {
+    provide { Streams(requests, limit) } {
+        let raw = std.bytes.Bytes.new()
+        raw.push_str("POST /t.Pets/Watch HTTP/1.1\r\nHost: a\r\nContent-Length: ${body.len()}\r\n${headers}\r\n")
+        raw.push_bytes(body)
+        let res = http.call_raw(raw.view_of(), http.Config {})
+        assert res.status == 200
+        split_frames(res.body)
+    }
+}
+
+priv fn split_frames(body: [u8]) -> (Vec<Vec<u8>>, str) {
+    let messages: Vec<Vec<u8>> = []
+    let end: str = ""
+    let at: u64 = 0
+    while at < body.len() {
+        assert end == ""
+        let .Some(frame) = frame_header(body[at..body.len()]) else { return (messages, "cut short") }
+        let data = body[at + FRAME_HEADER..at + FRAME_HEADER + frame.len]
+        if frame.flags == FLAG_END { end = std.text.from_utf8_lossy(data) } else { messages.push(data.to_vec()) }
+        at += FRAME_HEADER + frame.len
+    }
+    (messages, end)
+}
+
+priv const TRAILERS: str = "\"metadata\":{\"x-cost\":[\"1\",\"2\"]}"
+
+test "a stream answers with framed messages, then its trailers" {
+    provide { std.sys.Clock.Test } {
+        let asked = joined([framed(0, [0x08, 3]), framed(0, []), framed(0, [0x08, 4])])
+        assert watch(asked) == ([[0x08, 3], [], [0x08, 4]], "{${TRAILERS}}")
+        assert watch([]) == ([], "{${TRAILERS}}")
+        let json = joined([framed(0, b"{\"petId\":3}"), framed(0, b"{}")])
+        assert watch(json, "content-type: application/connect+json; charset=utf-8\r\n") == ([b"\"3s\"".to_vec(), b"\"0s\"".to_vec()], "{${TRAILERS}}")
+    }
+}
+
+test "a stream's headers come from the handler, except those that describe the body" {
+    provide { std.sys.Clock.Test, Streams(.Many, 1000) } {
+        let res = http.call(.Post, "/t.Pets/Watch", PROTO_STREAM, "")
+        assert res.content_type == "application/connect+proto"
+        assert res.header("x-count") == .Some("0")
+        assert res.header("connect-content-encoding") == .None
+        assert res.header("trailer-x-cost") == .None
+        assert http.call(.Put, "/t.Pets/Watch", PROTO_STREAM, "").status == 405
+        for kind in ["application/proto", "application/json", "application/connect+xml", "application/connect+json; charset=latin1", ""] {
+            let refused = http.call(.Post, "/t.Pets/Watch", "content-type: ${kind}\r\n", "")
+            assert refused.status == 415
+            assert refused.header("accept-post") == .Some("application/connect+proto, application/connect+json")
+        }
+    }
+}
+
+test "a stream that fails keeps the messages before the error" {
+    provide { std.sys.Clock.Test } {
+        let asked = joined([framed(0, [0x08, 3]), framed(0, [0x08, 9]), framed(0, [0x08, 4])])
+        assert watch(asked) == ([[0x08, 3]], "{\"error\":{\"code\":\"not_found\",\"message\":\"no pet 9\"},${TRAILERS}}")
+        let late = "content-type: application/connect+proto\r\nconnect-timeout-ms: 50\r\n"
+        let (sent, end) = watch(framed(0, [0x08, 7]), late)
+        assert sent == [[0x08, 7]]
+        assert end.starts_with("{\"error\":{\"code\":\"deadline_exceeded\"")
+        // 14 to 20 bytes hold two of these frames, and not a third.
+        let three = joined([framed(0, [0x08, 1]), framed(0, [0x08, 2]), framed(0, [0x08, 3])])
+        for limit in [14u64, 20] {
+            let (held, full) = watch(three, PROTO_STREAM, .Many, limit)
+            assert held == [[0x08, 1], [0x08, 2]]
+            assert full.starts_with("{\"error\":{\"code\":\"resource_exhausted\"")
+        }
+    }
+}
+
+test "a stream request that breaks the protocol never reaches the handler" {
+    provide { std.sys.Clock.Test } {
+        let cases: [(Vec<u8>, str, str); 10] = [
+            ([0, 0, 0, 0], "", "invalid_argument"),
+            ([0, 0, 0, 0, 2, 0x08], "", "invalid_argument"),
+            (framed(1, [0x08, 3]), "", "internal"),
+            (framed(2, b"{}"), "", "internal"),
+            (framed(0, b"thirteen byte"), "", "resource_exhausted"),
+            ([0, 0xff, 0xff, 0xff, 0xff], "", "resource_exhausted"),
+            ([], "connect-content-encoding: gzip\r\n", "unimplemented"),
+            ([], "content-encoding: gzip\r\n", "unimplemented"),
+            ([], "connect-protocol-version: 2\r\n", "invalid_argument"),
+            ([], "connect-timeout-ms: 0\r\n", "deadline_exceeded"),
+        ]
+        for (body, header, code) in cases {
+            let (sent, end) = watch(body, "${PROTO_STREAM}${header}")
+            assert sent == []
+            assert end.starts_with("{\"error\":{\"code\":\"${code}\"")
+            assert !end.contains("x-cost")
+        }
+        // The limit is for one message, and this one is exactly at it.
+        let (_, end) = watch(framed(0, b"\x0a\x0atwelve byt"))
+        assert end == "{${TRAILERS}}"
+        let (_, malformed) = watch(framed(0, b"{\"petId\":\"\""), "content-type: application/connect+json\r\n")
+        assert malformed.starts_with("{\"error\":{\"code\":\"invalid_argument\",\"message\":\"malformed request message")
+    }
+}
+
+test "a method that takes one message refuses none and two" {
+    provide { std.sys.Clock.Test } {
+        let one = framed(0, [0x08, 3])
+        assert watch(one, PROTO_STREAM, .One) == ([[0x08, 3]], "{${TRAILERS}}")
+        let none: Vec<u8> = []
+        for body in [none, joined([one.clone(), one])] {
+            let (sent, end) = watch(body, PROTO_STREAM, .One)
+            assert sent == []
+            assert end.starts_with("{\"error\":{\"code\":\"unimplemented\"")
+        }
+    }
+}
+
+priv const STREAM_TYPE: [(str, str); 2] = [("content-type", "application/connect+proto"), ("x-a", "1")]
+
+/// A server that answers `body`, which arrives in pieces of `piece` bytes.
+priv fn stub_stream(body: [u8], piece: u64 = 3, status: u16 = 200, headers: [(str, str)] = STREAM_TYPE) -> http.ClientStubConfig fails { http.InvalidHeader } {
+    let h = http.ClientHeaders.new()
+    for (name, value) in headers { h.append(name, value)? }
+    http.ClientStubConfig.empty().with_chunk_size(piece).with_route(
+        http.StubRoute.ok(.Post, .Exact { path: "/t.Pets/Watch" }, status, move h, body.to_vec()),
+    )
+}
+
+priv fn open_pets(requests: [Vec<u8>], options: CallOptions, procedure: str = "t.Pets/Watch") -> ReplyStream needs { http.Client } fails { CallFailure } {
+    let messages = Messages { schema: connectrpc.json.Schema { messages: MESSAGES, fields: FIELDS, enums: ENUMS, values: VALUES }, input: 0, output: 1 }
+    open_stream("https://a.test", procedure, messages, requests, options)?
+}
+
+priv fn next_pet(mut stream: ReplyStream) -> Option<Vec<u8>> needs { http.Client } fails { CallFailure } {
+    let messages = Messages { schema: connectrpc.json.Schema { messages: MESSAGES, fields: FIELDS, enums: ENUMS, values: VALUES }, input: 0, output: 1 }
+    stream.next(messages)?
+}
+
+/// Every message, and how the stream ended.
+priv fn read_all(options: CallOptions = CallOptions {}, procedure: str = "t.Pets/Watch") -> (Vec<Vec<u8>>, Option<CallFailure>) needs { http.Client } {
+    let got: Vec<Vec<u8>> = []
+    let stream = match (try open_pets([[0x08, 3], []], options, procedure)) { .Ok(opened) => opened, .Err(e) => return (got, .Some(e)) }
+    let last: Result<Option<Vec<u8>>, CallFailure> = .Ok(.None)
+    loop {
+        last = try next_pet(mut stream)
+        if last is .Ok(.Some(message)) { got.push(message.clone()) } else { break }
+    }
+    // However it ended, it stays ended.
+    let again: Result<Option<Vec<u8>>, CallFailure> = try next_pet(mut stream)
+    stream.close()
+    assert again == last
+    match last { .Ok(_) => (got, .None), .Err(e) => (got, .Some(e)) }
+}
+
+priv fn code_of(failure: Option<CallFailure>) -> Option<Code> {
+    match failure { .Some(e) => .Some(e.error.code), .None => .None }
+}
+
+priv fn good_end() -> Vec<u8> { framed(FLAG_END, "{${TRAILERS}}") }
+
+test "a client reads messages however they are cut up" {
+    let long = std.text.repeat("x", 40_000)
+    let body = joined([framed(0, [0x08, 3]), framed(0, []), framed(0, long), good_end()])
+    let want: Vec<Vec<u8>> = [[0x08, 3], [], bytes_of(long)]
+    for piece in [1u64, 3, 5, 6, 0] {
+        provide { http.Client.Stub(stub_stream(body, piece)?) } {
+            let (got, failure) = read_all()
+            assert got == want
+            assert failure is .None
+        }
+    }
+}
+
+test "a client sends every message in one body, with the stream's own headers" {
+    provide { http.Client.Stub(stub_stream(good_end())?) } {
+        let options = CallOptions { timeout_ms: .Some(250) }
+        options.headers.append("x-tag", "a")?
+        let _ = read_all(options)
+        let _ = read_all(CallOptions { codec: .Json })
+        let _ = read_all(CallOptions { max_stream_bytes: 12_345 })
+        let sent = http.ClientStubCtrl.requests()
+        assert sent[0].url == "https://a.test/t.Pets/Watch"
+        assert sent[0].headers.get_all("content-type") == ["application/connect+proto"]
+        assert sent[0].headers.get("connect-accept-encoding") == .Some("identity")
+        assert sent[0].headers.get("connect-protocol-version") == .Some("1")
+        assert sent[0].headers.get("connect-timeout-ms") == .Some("250")
+        assert sent[0].headers.get("x-tag") == .Some("a")
+        assert sent[0].timeout.total_ms == 250
+        assert sent[0].max_response_bytes == 67_108_864
+        assert sent[0].body == .Bytes { data: joined([framed(0, [0x08, 3]), framed(0, [])]) }
+        // Without a timeout a stream may stay quiet.
+        assert sent[1].timeout.idle_ms == 0 && sent[1].timeout.total_ms == 0 && sent[1].timeout.headers_ms == 0
+        assert sent[1].timeout.connect_ms > 0
+        assert sent[1].headers.get("content-type") == .Some("application/connect+json")
+        assert sent[1].body == .Bytes { data: joined([framed(0, b"{\"petId\":3}"), framed(0, b"{}")]) }
+        assert sent[2].max_response_bytes == 12_345
+    }
+}
+
+test "messages before a failure are still delivered" {
+    let first = framed(0, [0x08, 3])
+    let failed = framed(FLAG_END, "{\"error\":{\"code\":\"not_found\",\"message\":\"gone\"},${TRAILERS}}")
+    provide { http.Client.Stub(stub_stream(joined([first.clone(), failed]))?) } {
+        let (got, failure) = read_all()
+        assert got == [[0x08, 3]]
+        let .Some(e) = failure else { assert false; return }
+        assert e.error == Error.new(.NotFound, "gone")
+        assert e.headers.get("x-a") == .Some("1")
+        assert e.trailers.get_all("x-cost") == ["1", "2"]
+    }
+    let cases: [(Vec<u8>, Code); 9] = [
+        ([], .Internal),
+        ([0, 0, 0], .Internal),
+        ([0, 0, 0, 0, 9, 1], .Internal),
+        (framed(1, []), .Internal),
+        (framed(4, []), .Internal),
+        (framed(3, b"{}"), .Internal),
+        (framed(FLAG_END, b"[]"), .Internal),
+        (framed(FLAG_END, b"{\"error\":{}}"), .Unknown),
+        ([0, 0, 0, 0, 101], .ResourceExhausted),
+    ]
+    for (rest, code) in cases {
+        provide { http.Client.Stub(stub_stream(joined([first.clone(), rest.clone()]))?) } {
+            let (got, failure) = read_all(CallOptions { max_response_bytes: 100 })
+            assert got == [[0x08, 3]]
+            assert code_of(failure) == .Some(code)
+        }
+    }
+}
+
+test "a bad trailer or a bad detail keeps the server's error" {
+    let first = framed(0, [0x08, 3])
+    let cases: [str; 4] = [
+        "{\"error\":{\"code\":\"not_found\",\"message\":\"gone\"},\"metadata\":{\"bad name\":[\"x\"],\"x-ok\":[\"1\"]}}",
+        "{\"error\":{\"code\":\"not_found\",\"message\":\"gone\"},\"metadata\":{\"x\":[\"a\\nb\"],\"y\":[\"ok\"],\"z\":[null]}}",
+        "{\"error\":{\"code\":\"not_found\",\"message\":\"gone\",\"details\":[{\"type\":\"t.Bad\",\"value\":\"!!!\"},{\"type\":\"t.Good\",\"value\":\"AQI\"},{\"type\":\"t.Missing\"}]}}",
+        "{\"metadata\":{\"x\":null,\"y\":[null],\"z\":5,\"bad name\":[\"z\"]}}",
+    ]
+    let want: Vec<u8> = b"\x08\x03".to_vec()
+    for i in 0..cases.len() {
+        let body = joined([first.clone(), framed(FLAG_END, cases[i].clone())])
+        provide { http.Client.Stub(stub_stream(body)?) } {
+            let stream = open_pets([], CallOptions {})?
+            defer stream.close()
+            assert next_pet(mut stream)? == .Some(want.clone())
+            let last: Result<Option<Vec<u8>>, CallFailure> = try next_pet(mut stream)
+            if i == 3 {
+                assert last is .Ok(.None)
+                assert stream.trailers.entries().len() == 1
+                assert stream.trailers.get_all("y") == [""]
+                assert stream.trailers.get("x") == .None
+            } else {
+                let .Err(e) = last else { assert false; return }
+                assert e.error.code == .NotFound
+                assert e.error.message == "gone"
+                assert e.headers.get("x-a") == .Some("1")
+                if i == 0 {
+                    assert e.trailers.entries().len() == 1
+                    assert e.trailers.get_all("x-ok") == ["1"]
+                } else if i == 1 {
+                    assert e.trailers.entries().len() == 2
+                    assert e.trailers.get_all("y") == ["ok"]
+                    assert e.trailers.get_all("z") == [""]
+                    assert e.trailers.get("x") == .None
+                } else {
+                    assert e.error.details.len() == 1
+                    assert e.error.details[0].type_name == "t.Good"
+                    assert e.error.details[0].value == [1, 2]
+                    assert e.trailers.entries().len() == 0
+                }
+            }
+        }
+    }
+}
+
+test "the response limit is for one message, not the whole stream" {
+    let exact = joined([framed(0, b"12345678"), framed(0, b"12345678"), framed(FLAG_END, b"{}")])
+    provide { http.Client.Stub(stub_stream(exact)?) } {
+        let stream = open_pets([], CallOptions { max_response_bytes: 8 })?
+        defer stream.close()
+        assert next_pet(mut stream)? == .Some(b"12345678".to_vec())
+        assert next_pet(mut stream)? == .Some(b"12345678".to_vec())
+        assert next_pet(mut stream)? == .None
+    }
+}
+
+test "a small message limit still reads the error in a large end frame" {
+    let big_end = framed(FLAG_END, "{\"error\":{\"code\":\"not_found\",\"message\":\"gone\"}}")
+    let body = joined([framed(0, b"12345678"), big_end])
+    provide { http.Client.Stub(stub_stream(body)?) } {
+        let (got, failure) = read_all(CallOptions { max_response_bytes: 8 })
+        assert got == [b"12345678".to_vec()]
+        let .Some(e) = failure else { assert false; return }
+        assert e.error == Error.new(.NotFound, "gone")
+    }
+}
+
+test "a stream longer than the whole-stream limit fails" {
+    let max_response: u64 = 8
+    let max_stream: u64 = 20
+    let body = joined([framed(0, b"12345678"), framed(0, b"12345678"), good_end()])
+    provide { http.Client.Stub(stub_stream(body)?) } {
+        let (got, failure) = read_all(CallOptions { max_response_bytes: max_response, max_stream_bytes: max_stream })
+        assert got == [b"12345678".to_vec()]
+        assert code_of(failure) == .Some(.ResourceExhausted)
+    }
+}
+
+test "a stream that continues after its end is refused" {
+    let body = joined([framed(0, [0x08, 3]), framed(FLAG_END, "{}"), framed(0, [0x08, 4])])
+    provide { http.Client.Stub(stub_stream(body)?) } {
+        let (got, failure) = read_all()
+        assert got == [[0x08, 3]]
+        assert code_of(failure) == .Some(.Internal)
+    }
+}
+
+test "an answer that isn't a stream gets a code" {
+    let cases: [(u16, str, Code); 7] = [
+        (503, "text/html", .Unavailable),
+        (404, "application/connect+proto", .Unimplemented),
+        (200, "text/html", .Unknown),
+        (200, "application/connect", .Unknown),
+        (200, "Application/Connect+json", .Internal),
+        (200, "application/proto", .Unknown),
+        (200, "application/connecté", .Unknown),
+    ]
+    for (status, kind, code) in cases {
+        let headers = [("content-type", kind.clone()), ("x-a", "1")]
+        provide { http.Client.Stub(stub_stream(good_end(), 0, status, headers)?) } {
+            let (_, failure) = read_all()
+            let .Some(e) = failure else { assert false; return }
+            assert e.error.code == code
+            assert e.headers.get("x-a") == .Some("1")
+        }
+    }
+    for name in ["content-encoding", "connect-content-encoding"] {
+        let headers = [("content-type", "application/connect+proto"), (name.clone(), "gzip"), ("x-a", "1")]
+        provide { http.Client.Stub(stub_stream(good_end(), 0, 200, headers)?) } {
+            let (_, failure) = read_all()
+            let .Some(e) = failure else { assert false; return }
+            assert e.error == Error.new(.Internal, "response uses unrequested compression gzip")
+            assert e.headers.get("x-a") == .Some("1")
+        }
+    }
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } { assert code_of(read_all().1) == .Some(.Unavailable) }
+}
+
+priv fn count(body: [u8], options: CallOptions = CallOptions {}) -> Result<Reply<Vec<u8>>, CallFailure> fails { http.InvalidHeader } {
+    let messages = Messages { schema: connectrpc.json.Schema { messages: MESSAGES, fields: FIELDS, enums: ENUMS, values: VALUES }, input: 0, output: 1 }
+    provide { http.Client.Stub(stub_stream(body)?) } {
+        let result: Result<Reply<Vec<u8>>, CallFailure> = try call_client_stream("https://a.test", "t.Pets/Watch", messages, [[0x08, 3]], options)
+        if http.ClientStubCtrl.open_body_count() == 0 { result } else { .Err(CallFailure { error: Error.new(.DataLoss, "left the response open") }) }
+    }
+}
+
+test "a client-streaming call keeps the default timeouts" {
+    provide { http.Client.Stub(stub_stream(joined([framed(0, [0x08, 5]), good_end()]))?) } {
+        let messages = Messages { schema: connectrpc.json.Schema { messages: MESSAGES, fields: FIELDS, enums: ENUMS, values: VALUES }, input: 0, output: 1 }
+        let _ = call_client_stream("https://a.test", "t.Pets/Watch", messages, [[0x08, 3]], CallOptions {})?
+        let _ = call_client_stream("https://a.test", "t.Pets/Watch", messages, [[0x08, 3]], CallOptions { timeout_ms: .Some(250) })?
+        let sent = http.ClientStubCtrl.requests()
+        assert sent[0].timeout.connect_ms == 10_000
+        assert sent[0].timeout.headers_ms == 30_000
+        assert sent[0].timeout.total_ms == 60_000
+        assert sent[0].timeout.idle_ms == 30_000
+        assert sent[1].timeout.connect_ms == 250
+        assert sent[1].timeout.headers_ms == 250
+        assert sent[1].timeout.total_ms == 250
+        assert sent[1].timeout.idle_ms == 250
+    }
+}
+
+test "a JSON stream's messages are converted" {
+    let body = joined([framed(0, b"\"3s\""), good_end()])
+    let headers = [("content-type", "application/connect+json"), ("x-a", "1")]
+    provide { http.Client.Stub(stub_stream(body, 3, 200, headers)?) } {
+        let (got, failure) = read_all(CallOptions { codec: .Json })
+        assert got == [[0x08, 3]]
+        assert failure is .None
+    }
+}
+
+test "a malformed streamed message ends the stream" {
+    let messages = Messages { schema: connectrpc.json.Schema { messages: MESSAGES, fields: FIELDS, enums: ENUMS, values: VALUES }, input: 0, output: 1 }
+    let cases: [(Codec, str, [u8]); 2] = [
+        (.Proto, "application/connect+proto", b"bad"),
+        (.Json, "application/connect+json", b"{\"bad\""),
+    ]
+    for (codec, kind, bad) in cases {
+        let body = joined([framed(0, bad), framed(0, b"ok"), good_end()])
+        let headers = [("content-type", kind.clone()), ("x-a", "1")]
+        provide { http.Client.Stub(stub_stream(body, 3, 200, headers)?) } {
+            let stream = open_pets([], CallOptions { codec })?
+            defer stream.close()
+            let first: Result<Option<str>, CallFailure> = try next_reply(mut stream, messages, { bytes, limits => decode_text(bytes, limits) })
+            let second: Result<Option<str>, CallFailure> = try next_reply(mut stream, messages, { bytes, limits => decode_text(bytes, limits) })
+            let .Err(one) = first else { assert false; return }
+            assert one.error.code == .Internal
+            assert one.error.message.starts_with("malformed response message")
+            assert one.headers.get("x-a") == .Some("1")
+            let .Err(again) = second else { assert false; return }
+            assert again.error == one.error
+            assert again.headers.get("x-a") == .Some("1")
+        }
+    }
+}
+
+test "a call that sends many messages takes exactly one back" {
+    let one = framed(0, [0x08, 5])
+    match count(joined([one.clone(), good_end()]))? {
+        .Ok(reply) => {
+            assert reply.message == [0x08, 5]
+            assert reply.headers.get("x-a") == .Some("1")
+            assert reply.trailers.get_all("x-cost") == ["1", "2"]
+        },
+        .Err(_) => assert false,
+    }
+    let late_error = framed(FLAG_END, b"{\"error\":{\"code\":\"aborted\"}}")
+    match count(good_end())? {
+        .Ok(_) => assert false,
+        .Err(e) => {
+            assert e.error.code == .Unimplemented
+            assert e.headers.get("x-a") == .Some("1")
+            assert e.trailers.get_all("x-cost") == ["1", "2"]
+        },
+    }
+    match count(joined([one.clone(), one.clone(), good_end()]))? {
+        .Ok(_) => assert false,
+        .Err(e) => {
+            assert e.error.code == .Unimplemented
+            assert e.headers.get("x-a") == .Some("1")
+        },
+    }
+    for (body, code) in [(joined([one.clone(), late_error]), Code.Aborted), (one, Code.Internal)] {
+        match count(body)? { .Ok(_) => assert false, .Err(e) => assert e.error.code == code }
+    }
+}

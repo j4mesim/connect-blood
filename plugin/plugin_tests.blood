@@ -9,7 +9,9 @@ message SampleClient { string id = 1; }
 service Sample {
   rpc GetURL(Req) returns (other.Resp);
   rpc Match(SampleClient) returns (Req);
-  rpc Watch(Req) returns (stream Req);
+  rpc Watch(Req) returns (stream other.Resp);
+  rpc fill(stream Req) returns (Req);
+  rpc Chat(stream Req) returns (stream Req);
 }
 service Quiet {}
 "
@@ -65,7 +67,8 @@ test "a sidecar has its own namespace and uses full type names" {
     has(c, "    fn get_url(mut call: connectrpc.ServerCall, request: sample.v1.Req) -> other.Resp fails { connectrpc.Error }\n")
     has(c, "    fn r#match(mut call: connectrpc.ServerCall, request: sample.v1.SampleClient)")
     has(c, "pub fn SampleClient.r#match(\n")
-    has(c, "b.add(.Post, \"/sample.v1.Sample/GetURL\", first_id + 0)?\n    b.add(.Post, \"/sample.v1.Sample/Match\", first_id + 1)?\n    first_id + 2\n")
+    has(c, "b.add(.Post, \"/sample.v1.Sample/GetURL\", first_id + 1)?\n    b.add(.Post, \"/sample.v1.Sample/Match\", first_id + 2)?\n")
+    has(c, "    b.add(.Post, \"/sample.v1.Sample/fill\", first_id + 4)?\n    first_id + 5\n")
 }
 
 test "a schema without a package, or with a keyword in it, still has a namespace" {
@@ -76,10 +79,22 @@ test "a schema without a package, or with a keyword in it, still has a namespace
     has(c, "request: my.r#test.M)")
 }
 
-test "what can't be generated is named" {
+test "a streaming method takes a sender, and a client reads a stream" {
     let c = written(descriptors([("sample.proto", PETS), ("other.proto", OTHER)]), "sample.proto", "sample.connect.blood")
-    has(c, "// Not generated: `Watch` streams")
-    assert !c.contains("watch")
+    has(c, "    fn watch(mut call: connectrpc.ServerCall, request: sample.v1.Req, mut out: SampleWatchSender) fails { connectrpc.Error }\n")
+    has(c, "    fn fill(mut call: connectrpc.ServerCall, requests: [sample.v1.Req]) -> sample.v1.Req fails { connectrpc.Error }\n")
+    has(c, "    fn chat(mut call: connectrpc.ServerCall, requests: [sample.v1.Req], mut out: SampleChatSender) fails { connectrpc.Error }\n")
+    has(c, "messages, .One, { mut call, requests, move out => answer_sample_watch(")
+    has(c, "messages, .Many, { mut call, requests, move out => answer_sample_fill(")
+    has(c, "messages, .Many, { mut call, requests, move out => answer_sample_chat(")
+    has(c, "pub fn SampleWatchSender.send(mut sender: SampleWatchSender, message: other.Resp)")
+    has(c, "pub fn SampleWatchStream.next(mut stream: SampleWatchStream) -> std.Option<other.Resp>")
+    has(c, "connectrpc.call_client_stream(client.base_url, \"sample.v1.Sample/fill\", messages, encoded, options)")
+    assert !c.contains("SampleFillSender")
+}
+
+test "a service without methods is named" {
+    let c = written(descriptors([("sample.proto", PETS), ("other.proto", OTHER)]), "sample.proto", "sample.connect.blood")
     has(c, "// `sample.v1.Quiet` has no methods to generate.")
     assert !c.contains("QuietClient")
 }
@@ -123,6 +138,33 @@ test "an enum value named UNKNOWN gets its own variant, and keeps its name in JS
         has(c, "EnumValue { name: \"${name}\", number: 0 }")
         has(c, "EnumValue { name: \"KIND_UNKNOWN\", number: 0 }")
     }
+}
+
+test "generated locals do not shadow a package's name" {
+    let cases: [(str, str); 9] = [
+        ("message", "pub fn SChannelSender.send(mut sender: SChannelSender, message_: message.v1.M) fails { connectrpc.Error } {"),
+        ("out", "let SChannelSender { out: out_ } = move sender"),
+        ("stream", "pub fn SChannelStream.next(mut stream_: SChannelStream) -> std.Option<stream.v1.M>"),
+        ("requests", "for request in requests_ {"),
+        ("decoded", "let decoded_: std.Vec<decoded.v1.M> = []"),
+        ("encoded", "let encoded_: std.Vec<std.Vec<u8>> = []"),
+        ("sender", "let sender_ = SChannelSender { out: out }"),
+        ("bytes", "{ bytes_, limits => try bytes.v1.M.decode(bytes_, limits) }"),
+        ("limits", "{ bytes, limits_ => try limits.v1.M.decode(bytes, limits_) }"),
+    ]
+    for (pkg, want) in cases {
+        let source = "syntax = \"proto3\";\npackage ${pkg}.v1;\nmessage M {}\nservice S { rpc Channel(stream M) returns (stream M); }\n"
+        let c = written(descriptors([("a.proto", source)]), "a.proto", "a.connect.blood")
+        has(c, want)
+    }
+}
+
+test "generated names that would collide are refused" {
+    let source = "syntax = \"proto3\";\npackage p;\nmessage M {}\nservice Pet { rpc Watch(M) returns (stream M); }\nservice PetWatchStream { rpc Do(M) returns (M); }\n"
+    let why = written(descriptors([("a.proto", source)]), "a.proto", "a.connect.blood")
+    has(why, "generated name \"PetWatchStream\"")
+    has(why, "for service \"p.PetWatchStream\"")
+    has(why, "clashes with the stream of method \"Watch\" in service \"p.Pet\"")
 }
 
 test "a request that can't be met says why" {

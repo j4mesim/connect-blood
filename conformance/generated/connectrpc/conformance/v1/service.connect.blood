@@ -208,14 +208,13 @@ priv const CONFORMANCE_SERVICE_JSON_VALUES: [connectrpc.json.EnumValue; 45] = [
     connectrpc.json.EnumValue { name: "WEB_SOCKET_MESSAGE_TYPE_BINARY", number: 2 },
 ]
 
-// Not generated: `ServerStream` streams, which connectrpc doesn't support yet.
-// Not generated: `ClientStream` streams, which connectrpc doesn't support yet.
-// Not generated: `BidiStream` streams, which connectrpc doesn't support yet.
-
 /// The server side of `connectrpc.conformance.v1.ConformanceService`: provide a layer of it, and answer its routes with
 /// [[serve_conformance_service]].
 pub service ConformanceService {
     fn unary(mut call: connectrpc.ServerCall, request: connectrpc.conformance.v1.UnaryRequest) -> connectrpc.conformance.v1.UnaryResponse fails { connectrpc.Error }
+    fn server_stream(mut call: connectrpc.ServerCall, request: connectrpc.conformance.v1.ServerStreamRequest, mut out: ConformanceServiceServerStreamSender) fails { connectrpc.Error }
+    fn client_stream(mut call: connectrpc.ServerCall, requests: [connectrpc.conformance.v1.ClientStreamRequest]) -> connectrpc.conformance.v1.ClientStreamResponse fails { connectrpc.Error }
+    fn bidi_stream(mut call: connectrpc.ServerCall, requests: [connectrpc.conformance.v1.BidiStreamRequest], mut out: ConformanceServiceBidiStreamSender) fails { connectrpc.Error }
     fn unimplemented(mut call: connectrpc.ServerCall, request: connectrpc.conformance.v1.UnimplementedRequest) -> connectrpc.conformance.v1.UnimplementedResponse fails { connectrpc.Error }
     fn idempotent_unary(mut call: connectrpc.ServerCall, request: connectrpc.conformance.v1.IdempotentUnaryRequest) -> connectrpc.conformance.v1.IdempotentUnaryResponse fails { connectrpc.Error }
 }
@@ -223,9 +222,12 @@ pub service ConformanceService {
 /// Adds `connectrpc.conformance.v1.ConformanceService`'s routes, numbered from `first_id`, and returns the next free id.
 pub fn add_conformance_service_routes(mut b: http.RouterBuilder, first_id: u32) -> u32 fails { http.RouteConflict } {
     b.add(.Post, "/connectrpc.conformance.v1.ConformanceService/Unary", first_id + 0)?
-    b.add(.Post, "/connectrpc.conformance.v1.ConformanceService/Unimplemented", first_id + 1)?
-    b.add(.Post, "/connectrpc.conformance.v1.ConformanceService/IdempotentUnary", first_id + 2)?
-    first_id + 3
+    b.add(.Post, "/connectrpc.conformance.v1.ConformanceService/ServerStream", first_id + 1)?
+    b.add(.Post, "/connectrpc.conformance.v1.ConformanceService/ClientStream", first_id + 2)?
+    b.add(.Post, "/connectrpc.conformance.v1.ConformanceService/BidiStream", first_id + 3)?
+    b.add(.Post, "/connectrpc.conformance.v1.ConformanceService/Unimplemented", first_id + 4)?
+    b.add(.Post, "/connectrpc.conformance.v1.ConformanceService/IdempotentUnary", first_id + 5)?
+    first_id + 6
 }
 
 /// Answers a request the router matched to one of [[add_conformance_service_routes]]'s routes, under any prefix.
@@ -238,6 +240,18 @@ pub fn serve_conformance_service(
     if route.ends_with("/connectrpc.conformance.v1.ConformanceService/Unary") {
         let messages = connectrpc.Messages { schema: connectrpc.json.Schema { messages: CONFORMANCE_SERVICE_JSON_MESSAGES, fields: CONFORMANCE_SERVICE_JSON_FIELDS, enums: CONFORMANCE_SERVICE_JSON_ENUMS, values: CONFORMANCE_SERVICE_JSON_VALUES }, input: 6, output: 7 }
         return .Some(connectrpc.serve_method(req, options, messages, { call, body => try answer_conformance_service_unary(mut call, body) }))
+    }
+    if route.ends_with("/connectrpc.conformance.v1.ConformanceService/ServerStream") {
+        let messages = connectrpc.Messages { schema: connectrpc.json.Schema { messages: CONFORMANCE_SERVICE_JSON_MESSAGES, fields: CONFORMANCE_SERVICE_JSON_FIELDS, enums: CONFORMANCE_SERVICE_JSON_ENUMS, values: CONFORMANCE_SERVICE_JSON_VALUES }, input: 10, output: 11 }
+        return .Some(connectrpc.serve_stream(req, options, messages, .One, { mut call, requests, move out => answer_conformance_service_server_stream(mut call, requests, move out) }))
+    }
+    if route.ends_with("/connectrpc.conformance.v1.ConformanceService/ClientStream") {
+        let messages = connectrpc.Messages { schema: connectrpc.json.Schema { messages: CONFORMANCE_SERVICE_JSON_MESSAGES, fields: CONFORMANCE_SERVICE_JSON_FIELDS, enums: CONFORMANCE_SERVICE_JSON_ENUMS, values: CONFORMANCE_SERVICE_JSON_VALUES }, input: 12, output: 13 }
+        return .Some(connectrpc.serve_stream(req, options, messages, .Many, { mut call, requests, move out => answer_conformance_service_client_stream(mut call, requests, move out) }))
+    }
+    if route.ends_with("/connectrpc.conformance.v1.ConformanceService/BidiStream") {
+        let messages = connectrpc.Messages { schema: connectrpc.json.Schema { messages: CONFORMANCE_SERVICE_JSON_MESSAGES, fields: CONFORMANCE_SERVICE_JSON_FIELDS, enums: CONFORMANCE_SERVICE_JSON_ENUMS, values: CONFORMANCE_SERVICE_JSON_VALUES }, input: 14, output: 15 }
+        return .Some(connectrpc.serve_stream(req, options, messages, .Many, { mut call, requests, move out => answer_conformance_service_bidi_stream(mut call, requests, move out) }))
     }
     if route.ends_with("/connectrpc.conformance.v1.ConformanceService/Unimplemented") {
         let messages = connectrpc.Messages { schema: connectrpc.json.Schema { messages: CONFORMANCE_SERVICE_JSON_MESSAGES, fields: CONFORMANCE_SERVICE_JSON_FIELDS, enums: CONFORMANCE_SERVICE_JSON_ENUMS, values: CONFORMANCE_SERVICE_JSON_VALUES }, input: 16, output: 17 }
@@ -253,6 +267,60 @@ pub fn serve_conformance_service(
 priv fn answer_conformance_service_unary(mut call: connectrpc.ServerCall, body: [u8]) -> std.Vec<u8> needs { ConformanceService } fails { connectrpc.Error } {
     let request = connectrpc.decode_request(body, { bytes, limits => try connectrpc.conformance.v1.UnaryRequest.decode(bytes, limits) })?
     connectrpc.conformance.v1.UnaryResponse.encode(ConformanceService.unary(mut call, request)?)
+}
+
+/// Where `connectrpc.conformance.v1.ConformanceService/ServerStream` sends its answers.
+pub struct ConformanceServiceServerStreamSender { priv out: connectrpc.Sender }
+
+pub fn ConformanceServiceServerStreamSender.send(mut sender: ConformanceServiceServerStreamSender, message: connectrpc.conformance.v1.ServerStreamResponse) fails { connectrpc.Error } {
+    let messages = connectrpc.Messages { schema: connectrpc.json.Schema { messages: CONFORMANCE_SERVICE_JSON_MESSAGES, fields: CONFORMANCE_SERVICE_JSON_FIELDS, enums: CONFORMANCE_SERVICE_JSON_ENUMS, values: CONFORMANCE_SERVICE_JSON_VALUES }, input: 10, output: 11 }
+    sender.out.send(messages, connectrpc.conformance.v1.ServerStreamResponse.encode(message))?
+}
+
+priv fn answer_conformance_service_server_stream(mut call: connectrpc.ServerCall, requests: [std.Vec<u8>], move out: connectrpc.Sender) -> (connectrpc.Sender, std.Result<(), connectrpc.Error>) needs { ConformanceService } {
+    let sender = ConformanceServiceServerStreamSender { out: out }
+    let result: std.Result<(), connectrpc.Error> = try {
+        let decoded = connectrpc.decode_request(requests[0], { bytes, limits => try connectrpc.conformance.v1.ServerStreamRequest.decode(bytes, limits) })?
+        ConformanceService.server_stream(mut call, decoded, mut sender)?
+        .Ok(())
+    } catch { e => .Err(e) }
+    let ConformanceServiceServerStreamSender { out: out } = move sender
+    (move out, result)
+}
+
+priv fn answer_conformance_service_client_stream(mut call: connectrpc.ServerCall, requests: [std.Vec<u8>], move out: connectrpc.Sender) -> (connectrpc.Sender, std.Result<(), connectrpc.Error>) needs { ConformanceService } {
+    let result: std.Result<(), connectrpc.Error> = try {
+        let decoded: std.Vec<connectrpc.conformance.v1.ClientStreamRequest> = []
+        for request in requests {
+            decoded.push(connectrpc.decode_request(request, { bytes, limits => try connectrpc.conformance.v1.ClientStreamRequest.decode(bytes, limits) })?)
+        }
+        let messages = connectrpc.Messages { schema: connectrpc.json.Schema { messages: CONFORMANCE_SERVICE_JSON_MESSAGES, fields: CONFORMANCE_SERVICE_JSON_FIELDS, enums: CONFORMANCE_SERVICE_JSON_ENUMS, values: CONFORMANCE_SERVICE_JSON_VALUES }, input: 12, output: 13 }
+        out.send(messages, connectrpc.conformance.v1.ClientStreamResponse.encode(ConformanceService.client_stream(mut call, decoded)?))?
+        .Ok(())
+    } catch { e => .Err(e) }
+    (move out, result)
+}
+
+/// Where `connectrpc.conformance.v1.ConformanceService/BidiStream` sends its answers.
+pub struct ConformanceServiceBidiStreamSender { priv out: connectrpc.Sender }
+
+pub fn ConformanceServiceBidiStreamSender.send(mut sender: ConformanceServiceBidiStreamSender, message: connectrpc.conformance.v1.BidiStreamResponse) fails { connectrpc.Error } {
+    let messages = connectrpc.Messages { schema: connectrpc.json.Schema { messages: CONFORMANCE_SERVICE_JSON_MESSAGES, fields: CONFORMANCE_SERVICE_JSON_FIELDS, enums: CONFORMANCE_SERVICE_JSON_ENUMS, values: CONFORMANCE_SERVICE_JSON_VALUES }, input: 14, output: 15 }
+    sender.out.send(messages, connectrpc.conformance.v1.BidiStreamResponse.encode(message))?
+}
+
+priv fn answer_conformance_service_bidi_stream(mut call: connectrpc.ServerCall, requests: [std.Vec<u8>], move out: connectrpc.Sender) -> (connectrpc.Sender, std.Result<(), connectrpc.Error>) needs { ConformanceService } {
+    let sender = ConformanceServiceBidiStreamSender { out: out }
+    let result: std.Result<(), connectrpc.Error> = try {
+        let decoded: std.Vec<connectrpc.conformance.v1.BidiStreamRequest> = []
+        for request in requests {
+            decoded.push(connectrpc.decode_request(request, { bytes, limits => try connectrpc.conformance.v1.BidiStreamRequest.decode(bytes, limits) })?)
+        }
+        ConformanceService.bidi_stream(mut call, decoded, mut sender)?
+        .Ok(())
+    } catch { e => .Err(e) }
+    let ConformanceServiceBidiStreamSender { out: out } = move sender
+    (move out, result)
 }
 
 priv fn answer_conformance_service_unimplemented(mut call: connectrpc.ServerCall, body: [u8]) -> std.Vec<u8> needs { ConformanceService } fails { connectrpc.Error } {
@@ -276,6 +344,68 @@ pub fn ConformanceServiceClient.unary(
     let messages = connectrpc.Messages { schema: connectrpc.json.Schema { messages: CONFORMANCE_SERVICE_JSON_MESSAGES, fields: CONFORMANCE_SERVICE_JSON_FIELDS, enums: CONFORMANCE_SERVICE_JSON_ENUMS, values: CONFORMANCE_SERVICE_JSON_VALUES }, input: 6, output: 7 }
     let reply = connectrpc.call_method(client.base_url, "connectrpc.conformance.v1.ConformanceService/Unary", messages, connectrpc.conformance.v1.UnaryRequest.encode(request), options)?
     connectrpc.decode_reply(move reply, { bytes, limits => try connectrpc.conformance.v1.UnaryResponse.decode(bytes, limits) })?
+}
+
+/// The answers of `connectrpc.conformance.v1.ConformanceService/ServerStream`, as they arrive. `replies` has the headers and trailers.
+pub struct ConformanceServiceServerStreamStream { pub replies: connectrpc.ReplyStream }
+
+/// The next message, or `None` once the stream has ended without an error.
+pub fn ConformanceServiceServerStreamStream.next(mut stream: ConformanceServiceServerStreamStream) -> std.Option<connectrpc.conformance.v1.ServerStreamResponse> needs { http.Client } fails { connectrpc.CallFailure } {
+    let messages = connectrpc.Messages { schema: connectrpc.json.Schema { messages: CONFORMANCE_SERVICE_JSON_MESSAGES, fields: CONFORMANCE_SERVICE_JSON_FIELDS, enums: CONFORMANCE_SERVICE_JSON_ENUMS, values: CONFORMANCE_SERVICE_JSON_VALUES }, input: 10, output: 11 }
+    connectrpc.next_reply(mut stream.replies, messages, { bytes, limits => try connectrpc.conformance.v1.ServerStreamResponse.decode(bytes, limits) })?
+}
+
+pub fn ConformanceServiceServerStreamStream.close(move stream: ConformanceServiceServerStreamStream) needs { http.Client } {
+    let ConformanceServiceServerStreamStream { replies: replies } = move stream
+    replies.close()
+}
+
+/// Close the stream when done with it, even after a failure.
+pub fn ConformanceServiceClient.server_stream(
+    client: ConformanceServiceClient,
+    request: connectrpc.conformance.v1.ServerStreamRequest,
+    options: connectrpc.CallOptions = connectrpc.CallOptions {},
+) -> ConformanceServiceServerStreamStream needs { http.Client } fails { connectrpc.CallFailure } {
+    let messages = connectrpc.Messages { schema: connectrpc.json.Schema { messages: CONFORMANCE_SERVICE_JSON_MESSAGES, fields: CONFORMANCE_SERVICE_JSON_FIELDS, enums: CONFORMANCE_SERVICE_JSON_ENUMS, values: CONFORMANCE_SERVICE_JSON_VALUES }, input: 10, output: 11 }
+    ConformanceServiceServerStreamStream { replies: connectrpc.open_stream(client.base_url, "connectrpc.conformance.v1.ConformanceService/ServerStream", messages, [connectrpc.conformance.v1.ServerStreamRequest.encode(request)], options)? }
+}
+
+pub fn ConformanceServiceClient.client_stream(
+    client: ConformanceServiceClient,
+    requests: [connectrpc.conformance.v1.ClientStreamRequest],
+    options: connectrpc.CallOptions = connectrpc.CallOptions {},
+) -> connectrpc.Reply<connectrpc.conformance.v1.ClientStreamResponse> needs { http.Client } fails { connectrpc.CallFailure } {
+    let messages = connectrpc.Messages { schema: connectrpc.json.Schema { messages: CONFORMANCE_SERVICE_JSON_MESSAGES, fields: CONFORMANCE_SERVICE_JSON_FIELDS, enums: CONFORMANCE_SERVICE_JSON_ENUMS, values: CONFORMANCE_SERVICE_JSON_VALUES }, input: 12, output: 13 }
+    let encoded: std.Vec<std.Vec<u8>> = []
+    for request in requests { encoded.push(connectrpc.conformance.v1.ClientStreamRequest.encode(request)) }
+    let reply = connectrpc.call_client_stream(client.base_url, "connectrpc.conformance.v1.ConformanceService/ClientStream", messages, encoded, options)?
+    connectrpc.decode_reply(move reply, { bytes, limits => try connectrpc.conformance.v1.ClientStreamResponse.decode(bytes, limits) })?
+}
+
+/// The answers of `connectrpc.conformance.v1.ConformanceService/BidiStream`, as they arrive. `replies` has the headers and trailers.
+pub struct ConformanceServiceBidiStreamStream { pub replies: connectrpc.ReplyStream }
+
+/// The next message, or `None` once the stream has ended without an error.
+pub fn ConformanceServiceBidiStreamStream.next(mut stream: ConformanceServiceBidiStreamStream) -> std.Option<connectrpc.conformance.v1.BidiStreamResponse> needs { http.Client } fails { connectrpc.CallFailure } {
+    let messages = connectrpc.Messages { schema: connectrpc.json.Schema { messages: CONFORMANCE_SERVICE_JSON_MESSAGES, fields: CONFORMANCE_SERVICE_JSON_FIELDS, enums: CONFORMANCE_SERVICE_JSON_ENUMS, values: CONFORMANCE_SERVICE_JSON_VALUES }, input: 14, output: 15 }
+    connectrpc.next_reply(mut stream.replies, messages, { bytes, limits => try connectrpc.conformance.v1.BidiStreamResponse.decode(bytes, limits) })?
+}
+
+pub fn ConformanceServiceBidiStreamStream.close(move stream: ConformanceServiceBidiStreamStream) needs { http.Client } {
+    let ConformanceServiceBidiStreamStream { replies: replies } = move stream
+    replies.close()
+}
+
+/// Close the stream when done with it, even after a failure.
+pub fn ConformanceServiceClient.bidi_stream(
+    client: ConformanceServiceClient,
+    requests: [connectrpc.conformance.v1.BidiStreamRequest],
+    options: connectrpc.CallOptions = connectrpc.CallOptions {},
+) -> ConformanceServiceBidiStreamStream needs { http.Client } fails { connectrpc.CallFailure } {
+    let messages = connectrpc.Messages { schema: connectrpc.json.Schema { messages: CONFORMANCE_SERVICE_JSON_MESSAGES, fields: CONFORMANCE_SERVICE_JSON_FIELDS, enums: CONFORMANCE_SERVICE_JSON_ENUMS, values: CONFORMANCE_SERVICE_JSON_VALUES }, input: 14, output: 15 }
+    let encoded: std.Vec<std.Vec<u8>> = []
+    for request in requests { encoded.push(connectrpc.conformance.v1.BidiStreamRequest.encode(request)) }
+    ConformanceServiceBidiStreamStream { replies: connectrpc.open_stream(client.base_url, "connectrpc.conformance.v1.ConformanceService/BidiStream", messages, encoded, options)? }
 }
 
 pub fn ConformanceServiceClient.unimplemented(
