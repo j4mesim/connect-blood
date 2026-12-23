@@ -43,7 +43,9 @@ test "a call sends the protocol headers and splits the trailers" {
         assert sent[0].headers.get("connect-protocol-version") == .Some("1")
         assert sent[0].headers.get("connect-timeout-ms") == .Some("250")
         assert sent[0].headers.get("x-tag") == .Some("a")
-        assert sent[0].headers.get("accept-encoding") == .Some("identity")
+        assert sent[0].headers.get("accept-encoding") == .Some("gzip")
+        assert !sent[0].headers.contains("content-encoding")
+        assert sent[0].max_response_bytes == 4_194_304
         assert sent[0].timeout.total_ms == 250
     }
 }
@@ -62,7 +64,7 @@ test "answers from something other than a Connect server get a code" {
     assert failure_of(502, json, "oops")?.error.code == .Unavailable
     assert failure_of(200, json, "{}")?.error.code == .Internal
     assert failure_of(200, html, "<h1>")?.error.code == .Unknown
-    assert failure_of(200, [("content-type", "application/proto"), ("content-encoding", "gzip")], "x")?.error.code == .Internal
+    assert failure_of(200, [("content-type", "application/proto"), ("content-encoding", "br")], "x")?.error.code == .Internal
 }
 
 test "transport failures get a code" {

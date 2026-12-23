@@ -75,9 +75,10 @@ test "requests that break the protocol never reach the handler" {
         let wrong_type = post("Echo", "Content-Type: application/grpc\r\n", "hi")
         assert wrong_type.status == 415
         assert wrong_type.header("accept-post") == .Some("application/proto")
-        let cases: [(str, str, Code); 7] = [
+        let cases: [(str, str, Code); 8] = [
             ("Connect-Protocol-Version: 2\r\n", "hi", .InvalidArgument),
-            ("Content-Encoding: gzip\r\n", "hi", .Unimplemented),
+            ("Content-Encoding: br\r\n", "hi", .Unimplemented),
+            ("Content-Encoding: gzip\r\n", "hi", .InvalidArgument),
             ("Connect-Timeout-Ms: -1\r\n", "hi", .InvalidArgument),
             ("Connect-Timeout-Ms: 12345678901\r\n", "hi", .InvalidArgument),
             ("Connect-Timeout-Ms: 1s\r\n", "hi", .InvalidArgument),

@@ -2,7 +2,7 @@ features:
   versions: [HTTP_VERSION_1]
   protocols: [PROTOCOL_CONNECT]
   codecs: [CODEC_PROTO, CODEC_JSON]
-  compressions: [COMPRESSION_IDENTITY]
+  compressions: [COMPRESSION_IDENTITY, COMPRESSION_GZIP]
   stream_types:
     - STREAM_TYPE_UNARY
     - STREAM_TYPE_CLIENT_STREAM

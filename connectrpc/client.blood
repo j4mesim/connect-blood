@@ -9,13 +9,16 @@ pub struct CallOptions {
     /// With `None`, `http.ClientTimeout`'s defaults still end a stalled unary call, and a stream may stay quiet for as
     /// long as its server likes.
     pub timeout_ms: Option<u64> = .None,
-    /// The largest response message, in bytes; a stream may hold any number of them. Past it a call fails `ResourceExhausted`.
+    /// The largest response message, in bytes, once decompressed; a stream may hold any number of them. Past it a call fails `ResourceExhausted`.
     pub max_response_bytes: u64 = 4_194_304,
     /// The largest whole response stream, in bytes, including its framing and end frame. Past it the call fails
     /// `ResourceExhausted`. `http.ClientFetch` also buffers the whole body under this limit.
     pub max_stream_bytes: u64 = 67_108_864,
     /// How messages travel. JSON is larger and slower, and readable in a proxy's logs.
     pub codec: Codec = .Proto,
+    /// How request messages are compressed. Only choose what the server is known to read, or the call fails
+    /// `Unimplemented`. Answers may be compressed either way.
+    pub compression: Compression = .Identity,
 }
 
 /// A successful call: the message and the response's metadata. [[unary]] returns the message's bytes,
@@ -44,7 +47,7 @@ pub fn unary(
     move message: Vec<u8>,
     options: CallOptions = CallOptions {},
 ) -> Reply<Vec<u8>> needs { http.Client } fails { CallFailure } {
-    let req = try { request(base_url, procedure, move message, options)?.with_max_response_bytes(options.max_response_bytes) } catch {
+    let req = try { unary_request(base_url, procedure, compress(options.compression, message), options)? } catch {
         e => fail CallFailure { error: Error.new(.InvalidArgument, std.text.show(e)) },
     }
     let res = try { http.Client.execute(req)? } catch {
@@ -53,15 +56,25 @@ pub fn unary(
     let (headers, trailers) = try { split_trailers(res.headers)? } catch {
         e => fail CallFailure { error: Error.new(.Internal, std.text.show(e)) },
     }
-    match response_error(res, options.codec) {
-        .Some(error) => fail CallFailure { error, headers, trailers },
-        .None => {
-            let http.ClientResponse { body, .. } = move res
-            Reply { message: body, headers, trailers }
-        },
+    match (try read_answer(res, options)) {
+        .Ok(body) => Reply { message: body, headers, trailers },
+        .Err(error) => fail CallFailure { error, headers, trailers },
     }
 }
 
+priv fn unary_request(
+    base_url: str,
+    procedure: str,
+    move message: Vec<u8>,
+    options: CallOptions,
+) -> http.ClientRequest fails { http.InvalidHeader } {
+    let req = request(base_url, procedure, move message, options)?.with_max_response_bytes(options.max_response_bytes)
+    req.headers.set("accept-encoding", READABLE)?
+    if options.compression != .Identity { req.headers.set(HEADER_ENCODING, options.compression.wire_name())? }
+    req
+}
+
+/// What the requests of every kind of call share.
 priv fn request(
     base_url: str,
     procedure: str,
@@ -73,7 +86,6 @@ priv fn request(
         .with_bytes_body(move message)
     req.headers = options.headers.clone()
     req.headers.set("content-type", options.codec.content_type())?
-    req.headers.set("accept-encoding", "identity")?
     req.headers.set(HEADER_VERSION, PROTOCOL_VERSION)?
     if options.timeout_ms is .Some(ms) {
         req.headers.set(HEADER_TIMEOUT, "${if ms > MAX_TIMEOUT_MS { MAX_TIMEOUT_MS } else { ms }}")?
@@ -84,17 +96,25 @@ priv fn request(
     req
 }
 
-/// The error in `res`, or `None` when it holds a message.
-priv fn response_error(res: http.ClientResponse, codec: Codec) -> Option<Error> {
+/// The message in `res`, or the error it holds.
+priv fn read_answer(res: http.ClientResponse, options: CallOptions) -> Vec<u8> fails { Error } {
+    let .Some(compression) = named_compression(res.headers, HEADER_ENCODING) else { fail unrequested_compression(res.headers, HEADER_ENCODING) }
+    let body = read_compressed_response(compression, res.body, options.max_response_bytes)?
+    if response_error(res, body, options.codec) is .Some(error) { fail error }
+    body
+}
+
+priv fn unrequested_compression(headers: http.ClientHeaders, header: str) -> Error {
+    Error.new(.Internal, "response uses unrequested compression ${headers.get(header) ?? ""}")
+}
+
+/// The error in `res`, whose decompressed body is `body`, or `None` when it holds a message.
+priv fn response_error(res: http.ClientResponse, body: [u8], codec: Codec) -> Option<Error> {
     let content_type = res.header("content-type") ?? ""
-    let encoding = res.header("content-encoding") ?? "identity"
-    if !encoding.eq_ignore_ascii_case("identity") {
-        return .Some(Error.new(.Internal, "response uses unrequested compression ${encoding}"))
-    }
     if res.status != 200 {
         let code = Code.from_http_status(res.status)
         if is_media_type(content_type, CONTENT_TYPE_JSON) {
-            if Error.from_json(res.body, code) is .Some(e) { return .Some(move e) }
+            if Error.from_json(body, code) is .Some(e) { return .Some(move e) }
         }
         return .Some(Error.new(code, "HTTP status ${res.status}"))
     }

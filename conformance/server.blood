@@ -74,7 +74,9 @@ priv fn run_server(live: bool) needs { std.sys.Stdio, std.sys.Net, std.sys.Poll,
     let .Some(message) = read_message(mut input)? else { return }
     let request = connectrpc.conformance.v1.ServerCompatRequest.decode(message, proto.Options {})?
     let limit = request.message_receive_limit.to_u64()
-    let options = if limit == 0 { connectrpc.ServerOptions {} } else { connectrpc.ServerOptions { max_request_bytes: limit } }
+    // The suite's messages are short.
+    let options = connectrpc.ServerOptions { compress_min_bytes: 0 }
+    if limit != 0 { options.max_request_bytes = limit }
     let config = http.Config { max_body: 16_777_216 }
     if live {
         let (server, handle) = http.BoundServer.bind(http.ServerConfig { config })?

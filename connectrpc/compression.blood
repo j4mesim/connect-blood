@@ -1,0 +1,96 @@
+/// Message compression. Each side names how it compressed a message, and what it can read.
+namespace connectrpc
+
+/// How a message is compressed.
+@derive(Copy, Eq, Show)
+pub enum Compression { Identity, Gzip }
+
+/// The compressions this package reads, as `accept-encoding` lists them.
+priv const READABLE: str = "gzip"
+
+/// Its name in a header.
+pub fn Compression.wire_name(compression: Compression) -> str {
+    match compression { .Identity => "identity", .Gzip => "gzip" }
+}
+
+/// The compression a header names, where no header means none. `None` is one this package can't read.
+priv fn named_compression(headers: http.ClientHeaders, header: str) -> Option<Compression> {
+    let name = headers.get(header) ?? ""
+    if name.is_empty() || name.eq_ignore_ascii_case("identity") { return .Some(.Identity) }
+    if name.eq_ignore_ascii_case("gzip") { return .Some(.Gzip) }
+    .None
+}
+
+/// What to compress an answer with for a client whose `header` lists what it can read.
+priv fn accepted_compression(headers: http.ClientHeaders, header: str) -> Compression {
+    for line in headers.get_all(header) {
+        for item in line.split(",") {
+            let end = std.text.find_byte_in(item, 0, item.len(), ';')
+            if item[0..end].trim().eq_ignore_ascii_case("gzip") && !is_refused(item[end..item.len()]) { return .Gzip }
+        }
+    }
+    .Identity
+}
+
+/// Whether the parameters of an `accept-encoding` item give it a weight of zero.
+priv fn is_refused(parameters: str) -> bool {
+    for parameter in parameters.split(";") {
+        let equals = std.text.find_byte_in(parameter, 0, parameter.len(), '=')
+        if equals == parameter.len() || !parameter[0..equals].trim().eq_ignore_ascii_case("q") { continue }
+        for i in equals + 1..parameter.len() { if parameter.byte(i) >= '1' && parameter.byte(i) <= '9' { return false } }
+        return true
+    }
+    false
+}
+
+priv fn compress(compression: Compression, data: [u8]) -> Vec<u8> {
+    match compression { .Identity => data.to_vec(), .Gzip => std.compress.gzip.compress(data) }
+}
+
+/// `data` compressed, or `None` when it's shorter than `min` bytes or wouldn't shrink.
+priv fn compress_worthwhile(compression: Compression, min: u64, data: [u8]) -> Option<Vec<u8>> {
+    if compression == .Identity || data.len() < min { return .None }
+    let out = compress(compression, data)
+    if out.len() < data.len() { .Some(out) } else { .None }
+}
+
+/// Why compressed bytes couldn't be read.
+@derive(Copy, Eq)
+priv enum Unreadable { TooLarge, Malformed }
+
+/// Appends `data` to `out` as it was before `compression`, or says why not. It stops once that is more than `limit`
+/// bytes. Nothing at all is an empty message, which some clients don't compress.
+priv fn decompress(compression: Compression, data: [u8], limit: u64, mut out: Vec<u8>) -> Option<Unreadable> {
+    if compression == .Identity || data.is_empty() {
+        if data.len() > limit { return .Some(.TooLarge) }
+        out.push_bytes(data)
+        return .None
+    }
+    match (try std.compress.gzip.decompress_into(data, limit, mut out)) {
+        .Ok(_) => .None,
+        .Err(.OutputTooLarge) => .Some(.TooLarge),
+        .Err(_) => .Some(.Malformed),
+    }
+}
+
+priv fn unknown_compression() -> Error {
+    Error.new(.Unimplemented, "unknown compression: supported encodings are gzip, identity")
+}
+
+priv fn read_compressed_request(compression: Compression, data: [u8], limit: u64) -> Vec<u8> fails { Error } {
+    let out: Vec<u8> = []
+    match decompress(compression, data, limit, mut out) {
+        .None => out,
+        .Some(.TooLarge) => fail request_too_large(),
+        .Some(.Malformed) => fail Error.new(.InvalidArgument, "the request isn't valid ${compression.wire_name()}"),
+    }
+}
+
+priv fn read_compressed_response(compression: Compression, data: [u8], limit: u64) -> Vec<u8> fails { Error } {
+    let out: Vec<u8> = []
+    match decompress(compression, data, limit, mut out) {
+        .None => out,
+        .Some(.TooLarge) => fail Error.new(.ResourceExhausted, "response message is larger than the client allows"),
+        .Some(.Malformed) => fail Error.new(.Internal, "the response isn't valid ${compression.wire_name()}"),
+    }
+}

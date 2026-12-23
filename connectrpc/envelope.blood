@@ -22,6 +22,22 @@ priv fn push_frame(mut out: Vec<u8>, flags: u8, data: [u8]) {
     out.push_bytes(data)
 }
 
+/// Appends a response message, compressed when that makes it shorter.
+priv fn push_answer(mut out: Vec<u8>, compression: Compression, min: u64, data: [u8]) {
+    match compress_worthwhile(compression, min, data) {
+        .Some(small) => push_frame(mut out, FLAG_COMPRESSED, small),
+        .None => push_frame(mut out, 0, data),
+    }
+}
+
+/// How a message whose frame has `flags` is compressed, in a stream that named `compression`.
+priv fn message_compression(flags: u8, compression: Compression) -> Compression fails { Error } {
+    if flags == 0 { return .Identity }
+    if flags != FLAG_COMPRESSED { fail Error.new(.Internal, "a message has unknown flags ${flags}") }
+    if compression == .Identity { fail Error.new(.Internal, "a message is compressed, though no compression was named") }
+    compression
+}
+
 /// How a stream ended.
 priv struct StreamEnd { error: Option<Error> = .None, trailers: http.ClientHeaders = http.ClientHeaders.new() }
 

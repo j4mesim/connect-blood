@@ -7,7 +7,7 @@
 
 | Supported | Not yet |
 |---|---|
-| Unary and streaming calls, binary Protobuf and JSON, errors with details, headers and trailers, timeouts, size limits | Compression, GET requests, both sides streaming at once |
+| Unary and streaming calls, binary Protobuf and JSON, errors with details, headers and trailers, timeouts, size limits, gzip | GET requests, both sides streaming at once |
 
 It works with Blood 0.0.19 and proto3 schemas.
 
@@ -41,7 +41,7 @@ plugins:
 
 ```blood
 deps: [
-    Dep { name: "connectrpc", source: .Git { url: "https://github.com/j4mesim/connect-blood", tag: "v0.3.0", path: "connectrpc" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    Dep { name: "connectrpc", source: .Git { url: "https://github.com/j4mesim/connect-blood", tag: "v0.4.0", path: "connectrpc" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     Dep { name: "proto", source: .Blood, caps: [] }
 ]
@@ -92,6 +92,7 @@ layer Site: http.App needs { pets.v1.connect.Pets, std.sys.Clock } {
   ```
 
   The request arrives in full before the handler runs. Under an `http.App` the client gets every answer when the handler returns; the next section sends each one at once. A failure is sent after the messages that came before it.
+- **Compression.** A server reads gzip requests, and compresses messages of `compress_min_bytes` (1 KiB) or more for a client that accepts gzip. Turn that off with `std.u64.MAX`. The size limits are for messages once decompressed, and `max_stream_bytes` is also the most that the messages of one request stream may decompress to.
 - **JSON.** Every server answers `application/json` requests in JSON. Fields and enum names the schema doesn't have are ignored.
 
 ### Send streams as they are made
@@ -148,6 +149,7 @@ A failed call raises `connectrpc.CallFailure`: an `error` with a code, message a
 
   Messages arrive as the server sends them with `http.Client.Live` or `http.Client.Reactor`; `http.ClientFetch` waits for the whole answer and buffers it under `max_stream_bytes`. A method that takes a stream is given a slice, sent in one go. The server's trailers are in `pets.replies.trailers` once the stream has ended.
 - **Limits.** `max_response_bytes` (4 MiB) limits each response message. `max_stream_bytes` (64 MiB) limits a whole stream, including the framing and end frame. Past either a call fails `resource_exhausted`.
+- **Compression.** A client reads gzip answers. `CallOptions { compression: .Gzip }` compresses requests too; a server that can't read them fails the call with `unimplemented`.
 - **JSON.** `CallOptions { codec: .Json }` sends and asks for JSON instead of binary Protobuf.
 - **Cancelling.** Cancelling the enclosing task scope ends the call with `Canceled`.
 - **No timeout.** Without `timeout_ms`, `http.ClientTimeout`'s defaults still end a stalled unary call and a call that takes a stream but answers once. A method that answers with a stream may stay quiet for as long as its server likes.

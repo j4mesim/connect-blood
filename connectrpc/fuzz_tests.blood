@@ -9,7 +9,7 @@ priv const TYPES: [str; 8] = [
     "application/proto", "Application/Proto; charset=utf-8", " application/proto ;", "application/json",
     "application/protobuf", "application/grpc", "text/html", "",
 ]
-priv const ENCODINGS: [str; 4] = ["identity", "Identity", "gzip", "br"]
+priv const ENCODINGS: [str; 4] = ["identity", "Identity", "zstd", "br"]
 
 priv fn draw_error(mut t: std.Tape) -> Error {
     let e = Error { code: CODES[t.pick(16)], message: t.utf8(20) }
@@ -80,6 +80,25 @@ test "fuzz: splitting trailers loses nothing and keeps the order" (seed: u64) {
             .Ok((h, tr)) => h == headers && tr == trailers,
             .Err(_) => false,
         }
+    }
+}
+
+test "fuzz: compressed bytes read back up to the limit, and damaged ones never pass it" (seed: u64) {
+    verify.property(name: "connect_gzip", seed: seed + 1, trials: TRIALS) { mut t =>
+        let data = t.bytes(300)
+        for _i in 0..t.pick(3) { data.push_bytes(data.clone()) }
+        let limit = t.pick(2_000)
+        let packed = compress(.Gzip, data)
+        let back: Vec<u8> = []
+        let whole = match decompress(.Gzip, packed, limit, mut back) {
+            .None => back == data && data.len() <= limit,
+            .Some(.TooLarge) => data.len() > limit,
+            .Some(.Malformed) => false,
+        }
+        let at = t.pick(packed.len())
+        if t.bool() { packed[at] = t.draw<u8>() } else { packed.truncate(at + 1) }
+        let damaged: Vec<u8> = []
+        whole && (decompress(.Gzip, packed, limit, mut damaged) is .Some(_) || damaged.len() <= limit)
     }
 }
 
