@@ -103,7 +103,7 @@ consumer() {
 		    deps: [
 		        Dep { name: "connectrpc", source: .Git { url: "file://$folder/connect-blood", rev: "$(git rev-parse HEAD)", path: "connectrpc" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
 		        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
-		        Dep { name: "protoc_gen", source: .Git { url: "file://$folder/connect-blood", rev: "$(git rev-parse HEAD)", path: "plugins/shared" }, caps: [] }
+		        Dep { name: "protoc_gen", source: .Git { url: "file://$folder/connect-blood", rev: "$(git rev-parse HEAD)", path: "plugins/shared" }, caps: [.Process, .Stdio] }
 		        Dep { name: "proto", source: .Blood, caps: [] }
 		    ]
 		    grants: [
