@@ -32,7 +32,7 @@ priv const COMPRESSION_MUTANTS: [Mutant; 36] = [
     Mutant { bug: "takes a stream that is compressed as a whole", file: "client_stream", from: "if named_compression(header_text(headers, HEADER_ENCODING)) != .Some(.Identity) {", to: "if false {" },
     Mutant { bug: "holds the end of a stream to the limit of a message", file: "client_stream", from: "if ends { s.stream_limit } else { s.message_limit }", to: "s.message_limit" },
     Mutant { bug: "ignores what a client sent when it doesn't say what it reads", file: "compression", from: "if !headers.contains(header) { return asked_in }", to: "" },
-    Mutant { bug: "holds a unary request to the limit before decompressing it", file: "server", from: "        let answer = if compression == .Identity {\n", to: "        if req.body_bytes().len() > options.max_request_bytes { fail request_too_large() }\n        let answer = if compression == .Identity {\n" },
+    Mutant { bug: "holds a unary request to the limit before decompressing it", file: "server", from: "        let answer = if compression == .Identity {\n", to: "        if data.len() > options.max_request_bytes { fail request_too_large() }\n        let answer = if compression == .Identity {\n" },
     Mutant { bug: "holds a frame to the limit before decompressing it", file: "envelope", from: "if flags & FLAG_COMPRESSED == 0 { limit } else { compressed_limit(limit) }", to: "limit" },
     Mutant { bug: "waits for a compressed frame of any length", file: "envelope", from: "else { compressed_limit(limit) }", to: "else { std.u64.MAX }" },
     Mutant { bug: "holds an answer to the limit before decompressing it", file: "client", from: "compressed_limit(options.max_response_bytes)", to: "options.max_response_bytes" },
