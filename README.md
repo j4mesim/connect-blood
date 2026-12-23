@@ -7,7 +7,7 @@
 
 | Supported | Not yet |
 |---|---|
-| Unary and streaming calls, binary Protobuf and JSON, errors with details, headers and trailers, timeouts, size limits | Compression, GET requests, answering a stream piece by piece, both sides streaming at once |
+| Unary and streaming calls, binary Protobuf and JSON, errors with details, headers and trailers, timeouts, size limits | Compression, GET requests, both sides streaming at once |
 
 It works with Blood 0.0.19 and proto3 schemas.
 
@@ -41,7 +41,7 @@ plugins:
 
 ```blood
 deps: [
-    Dep { name: "connectrpc", source: .Git { url: "https://github.com/j4mesim/connect-blood", tag: "v0.2.0", path: "connectrpc" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    Dep { name: "connectrpc", source: .Git { url: "https://github.com/j4mesim/connect-blood", tag: "v0.3.0", path: "connectrpc" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     Dep { name: "proto", source: .Blood, caps: [] }
 ]
@@ -91,7 +91,20 @@ layer Site: http.App needs { pets.v1.connect.Pets, std.sys.Clock } {
   }
   ```
 
-  The request arrives in full before the handler runs, and the client gets every answer when the handler returns. `max_stream_bytes` (64 MiB) limits what is held until then. A failure is sent after the messages that came before it.
+  The request arrives in full before the handler runs, and by default the client gets every answer when the handler returns. `max_stream_bytes` (64 MiB) limits what is held until then. A failure is sent after the messages that came before it.
+- **Live streaming.** To send each message as the handler sends it, use the `http.Exchange` layer generated for a schema file with server-streaming methods. The layer is named `Live` plus the file's name (`pets.proto` gives `LivePets`), and `run_live_pets` runs a server with it:
+
+  ```blood
+  let (server, handle) = http.BoundServer.bind(http.ServerConfig {})?
+  defer handle.release()
+  provide { std.sys.Host, http.DnsLookup, std.tasks.PoolTasks, http.Ticker.None, http.SseHub.None, http.WorkerLane.None, http.PipeLane.None } {
+      provide { Shelter, Till } {
+          pets.v1.connect.run_live_pets(server, handle, connectrpc.ServerOptions {}, 4u64)?
+      }
+  }
+  ```
+
+  The handler is the same one as above. `run_live_pets` starts `4` handler workers (the last argument) and runs up to that many live streams at once; later calls queue up to eight and then get 503. Unary and client-streaming methods in the same file still work. `max_stream_bytes` limits each live response. The HTTP response headers are sent before the handler starts, so headers added to `call.response_headers` are not sent in live mode; trailers in `call.response_trailers` and errors are sent in the end frame. The `http.App` `serve_pets` path above still buffers the whole answer until the handler returns.
 - **JSON.** Every server answers `application/json` requests in JSON. Fields and enum names the schema doesn't have are ignored.
 
 ## Client

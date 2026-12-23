@@ -1,0 +1,204 @@
+/// Live streaming responses over `http.Exchange`: a worker sends each message as it is made, and the
+/// reactor pulls the framed bytes from a bounded channel when a `ServerHandle.wake()` says more arrived.
+namespace connectrpc
+
+/// How many frames one live stream may queue before `Sender.send` waits for the reactor.
+priv const LIVE_QUEUE: u64 = 4
+
+/// The shared state of one live server. Its table lives behind a mutex so the reactor's `pull`/
+/// `on_close` and the handler can reach the same streams from different tasks.
+pub struct LiveHub {
+    priv table: std.sync.Shared<std.sync.Mutex<LiveTable>>,
+    priv wake: http.ServerHandle,
+}
+
+/// One open stream: the reactor receives from `chunks`, and the handler sends through `sink` while
+/// it is checked out of the table.
+priv struct LiveStream {
+    id: u64,
+    codec: Codec,
+    limit: u64,
+    sent: u64 = 0,
+    chunks: std.sync.Channel<std.Vec<u8>>,
+    sink: Option<std.sync.Sink<std.Vec<u8>>>,
+}
+
+priv struct LiveTable {
+    streams: std.Vec<LiveStream>,
+}
+
+/// A sender's reference to one live stream in a [[LiveHub]].
+pub struct LiveRef {
+    pub hub: view LiveHub,
+    pub id: u64,
+}
+
+/// A reference to `id` in `hub`.
+pub fn LiveRef.new(hub: view LiveHub, id: u64) -> LiveRef from { hub } {
+    LiveRef { hub, id }
+}
+
+priv fn find_stream(all: [LiveStream], id: u64) -> Option<u64> {
+    for i in 0..all.len() {
+        if all[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn close_stream_data(move s: LiveStream) {
+    let LiveStream { id: _, codec: _, limit: _, sent: _, chunks, sink } = move s
+    chunks.release()
+    match move sink {
+        .Some(sk) => sk.release(),
+        .None => (),
+    }
+}
+
+priv fn close_table(move t: LiveTable) {
+    let LiveTable { streams } = move t
+    for s in move streams { close_stream_data(move s) }
+}
+
+priv fn LiveTable.open(mut t: LiveTable, id: u64, codec: Codec, limit: u64) {
+    let chunks = std.sync.Channel.new<std.Vec<u8>>(LIVE_QUEUE)
+    let sink = chunks.sink()
+    t.streams.push_linear(LiveStream { id, codec, limit, chunks, sink: .Some(sink) })
+}
+
+priv fn LiveTable.close_stream(mut t: LiveTable, id: u64) {
+    let .Some(i) = find_stream(t.streams.view_linear(), id) else { return }
+    match (try t.streams.swap_remove(i)) {
+        .Ok(s) => close_stream_data(move s),
+        .Err(_) => (),
+    }
+}
+
+priv fn LiveTable.info(mut t: LiveTable, id: u64) -> Option<(Codec, u64, u64)> {
+    let .Some(i) = find_stream(t.streams.view_linear(), id) else { return .None }
+    let s = t.streams.view_linear()[i]
+    .Some((s.codec, s.limit, s.sent))
+}
+
+priv fn LiveTable.take_sink(mut t: LiveTable, id: u64) -> Option<std.sync.Sink<std.Vec<u8>>> {
+    let .Some(i) = find_stream(t.streams.view_linear(), id) else { return .None }
+    std.mem.replace<Option<std.sync.Sink<std.Vec<u8>>>>(mut t.streams[i].sink, .None)
+}
+
+priv fn LiveTable.put_sink(mut t: LiveTable, id: u64, move sink: std.sync.Sink<std.Vec<u8>>, size: u64) -> bool {
+    let .Some(i) = find_stream(t.streams.view_linear(), id) else {
+        sink.release()
+        return false
+    }
+    let old = std.mem.replace<Option<std.sync.Sink<std.Vec<u8>>>>(mut t.streams[i].sink, .Some(move sink))
+    match move old {
+        .Some(sk) => sk.release(),
+        .None => (),
+    }
+    t.streams[i].sent += size
+    true
+}
+
+priv fn LiveTable.pull(mut t: LiveTable, id: u64, mut out: std.bytes.Bytes) -> http.PullStep {
+    let .Some(i) = find_stream(t.streams.view_linear(), id) else { return http.PullStep.Abort }
+    match t.streams.view_linear()[i].chunks.try_recv() {
+        .Ok(chunk) => {
+            out.push_bytes(chunk)
+            http.PullStep.More
+        },
+        .Err(.Empty) => http.PullStep.Wait,
+        .Err(.Closed) => {
+            match (try t.streams.swap_remove(i)) {
+                .Ok(s) => close_stream_data(move s),
+                .Err(_) => (),
+            }
+            http.PullStep.Done
+        },
+    }
+}
+
+/// A live server's shared state, owning a reference to `wake`.
+pub fn LiveHub.new(wake: http.ServerHandle) -> LiveHub {
+    LiveHub {
+        table: std.sync.Shared.new_mutex<LiveTable>(LiveTable { streams: std.Vec.new_linear<LiveStream>() }),
+        wake: http.ServerHandle.share(wake),
+    }
+}
+
+/// Releases the hub and every stream still open.
+pub fn LiveHub.close(move h: LiveHub) {
+    let LiveHub { table, wake } = move h
+    std.sync.Shared.release_mutex_with<LiveTable>(move table, |move t: LiveTable| -> () { close_table(move t) })
+    wake.release()
+}
+
+/// Starts tracking `id` as an open stream in `codec`.
+pub fn LiveHub.open(h: view LiveHub, id: u64, codec: Codec, limit: u64) {
+    std.sync.Shared.with_mutex<LiveTable, ()>(h.table, |mut t: LiveTable| -> () { t.open(id, codec, limit) })
+}
+
+/// Drops `id`: the handler's next send fails and the stream is released.
+pub fn LiveHub.close_stream(h: view LiveHub, id: u64) {
+    std.sync.Shared.with_mutex<LiveTable, ()>(h.table, |mut t: LiveTable| -> () { t.close_stream(id) })
+}
+
+/// Releases a live stream that was never started.
+pub fn LiveHub.cancel_stream(h: view LiveHub, id: u64) {
+    let sink_opt = std.sync.Shared.with_mutex<LiveTable, Option<std.sync.Sink<std.Vec<u8>>>>(h.table, |mut t: LiveTable| -> Option<std.sync.Sink<std.Vec<u8>>> { t.take_sink(id) })
+    match move sink_opt {
+        .Some(sink) => sink.release(),
+        .None => (),
+    }
+}
+
+/// Sends one message on `id`. It waits while the stream's queue is full, fails `Canceled` once the
+/// client has gone, and fails `ResourceExhausted` past the stream limit.
+pub fn LiveHub.send(h: view LiveHub, id: u64, messages: Messages, message: [u8]) -> Result<(), Error> {
+    let info = std.sync.Shared.with_mutex<LiveTable, Option<(Codec, u64, u64)>>(h.table, |mut t: LiveTable| -> Option<(Codec, u64, u64)> { t.info(id) })
+    let .Some((codec, limit, sent)) = info else { return .Err(Error.new(.Canceled, "the client stopped reading")) }
+    let data = match (try write_response(messages, codec, message)) {
+        .Ok(data) => data,
+        .Err(e) => return .Err(e),
+    }
+    let size = FRAME_HEADER + data.len()
+    if sent + size > limit {
+        return .Err(Error.new(.ResourceExhausted, "the stream is longer than the server can hold"))
+    }
+    let sink_opt = std.sync.Shared.with_mutex<LiveTable, Option<std.sync.Sink<std.Vec<u8>>>>(h.table, |mut t: LiveTable| -> Option<std.sync.Sink<std.Vec<u8>>> { t.take_sink(id) })
+    let .Some(sink) = sink_opt else { return .Err(Error.new(.Canceled, "the client stopped reading")) }
+    let frame: Vec<u8> = []
+    push_frame(mut frame, 0, data)
+    let sent_ok: bool = match sink.send(move frame) {
+        .Ok(_) => true,
+        .Err(_) => false,
+    }
+    let kept = std.sync.Shared.with_mutex<LiveTable, bool>(h.table, |mut t: LiveTable| -> bool { t.put_sink(id, move sink, size) })
+    if !sent_ok || !kept { return .Err(Error.new(.Canceled, "the client stopped reading")) }
+    LiveHub.wake(h)
+    .Ok(())
+}
+
+/// Sends the end frame for `id`, releases its sink and wakes the reactor.
+pub fn LiveHub.finish(h: view LiveHub, id: u64, move error: Option<Error>, move trailers: http.ClientHeaders) {
+    let sink_opt = std.sync.Shared.with_mutex<LiveTable, Option<std.sync.Sink<std.Vec<u8>>>>(h.table, |mut t: LiveTable| -> Option<std.sync.Sink<std.Vec<u8>>> { t.take_sink(id) })
+    match move sink_opt {
+        .Some(sink) => {
+            let last: Vec<u8> = []
+            push_end(mut last, move error, move trailers)
+            let _ = sink.send(move last)
+            sink.release()
+        },
+        .None => (),
+    }
+    LiveHub.wake(h)
+}
+
+/// Wakes the server reactor so it pulls newly sent frames.
+pub fn LiveHub.wake(h: view LiveHub) {
+    http.ServerHandle.wake(h.wake)
+}
+
+/// One pull step for the reactor: queued frames become `More`, no frame yet is `Wait`, and a closed
+/// stream is `Done`.
+pub fn LiveHub.pull(h: view LiveHub, id: u64, mut out: std.bytes.Bytes) -> http.PullStep {
+    std.sync.Shared.with_mutex<LiveTable, http.PullStep>(h.table, |mut t: LiveTable| -> http.PullStep { t.pull(id, mut out) })
+}

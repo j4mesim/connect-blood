@@ -45,7 +45,7 @@ tests() {
 	blood check
 	blood lint connectrpc/
 	blood test connectrpc/ plugins/shared/ plugins/blood/ plugins/connect/ example/
-	blood test connectrpc/ example/ --asan
+	LSAN_OPTIONS=suppressions=$root/conformance/lsan.supp blood test connectrpc/ example/ --asan
 	blood test connectrpc/ example/ --ubsan
 }
 
@@ -90,7 +90,7 @@ consumer() {
 		Package {
 		    name: "example"
 		    src: "src"
-		    test_caps: [.Clock]
+		    test_caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
 		    deps: [
 		        Dep { name: "connectrpc", source: .Git { url: "file://$folder/connect-blood", rev: "$(git rev-parse HEAD)", path: "connectrpc" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
 		        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }

@@ -124,7 +124,7 @@ test "JSON keeps the schema's name for an enum value named UNKNOWN" {
 test "generated locals do not shadow a package's name" {
     let cases: [(str, str); 9] = [
         ("message", "pub fn SChannelSender.send(mut sender: SChannelSender, message_: message.v1.M) fails { connectrpc.Error } {"),
-        ("out", "let SChannelSender { out: out_ } = move sender"),
+        ("out", "let SChannelSender { out: out_, .. } = move sender"),
         ("stream", "pub fn SChannelStream.next(mut stream_: SChannelStream) -> std.Option<stream.v1.M>"),
         ("requests", "for request in requests_ {"),
         ("decoded", "let decoded_: std.Vec<decoded.v1.M> = []"),
@@ -138,6 +138,16 @@ test "generated locals do not shadow a package's name" {
         let c = written(protoc_gen.request_for([("a.proto", source)], ["a.proto"]), "a.connect.blood")
         has(c, want)
     }
+}
+
+test "a file with a server stream gets a live Exchange layer and runner" {
+    let c = written(protoc_gen.request_for([("sample.proto", PETS), ("other.proto", OTHER)], ["sample.proto"]), "sample.connect.blood")
+    has(c, "pub enum LiveJobSample {")
+    has(c, "pub layer LiveSample(handle: http.ServerHandle, hub: connectrpc.LiveHub, jobs: std.sync.Channel<LiveJobSample>, options: connectrpc.ServerOptions): http.Exchange needs { Sample, std.sys.Clock } {")
+    has(c, "pub fn run_live_sample(move server: http.BoundServer, handle: http.ServerHandle, options: connectrpc.ServerOptions = connectrpc.ServerOptions {}, count: u64 = 4u64)")
+    has(c, "live: .Some(connectrpc.LiveRef.new(hub, id))")
+    has(c, "connectrpc.LiveHub.send(ref.hub, ref.id, messages, sample.v1.Req.encode(message))")
+    has(c, "pub struct SampleWatchSender { priv out: connectrpc.Sender, priv live: std.Option<connectrpc.LiveRef> = .None }")
 }
 
 test "generated names that would collide are refused" {

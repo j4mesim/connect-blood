@@ -66,6 +66,7 @@ priv fn test_output() -> str needs { std.sys.Process } fails { std.sys.IoError }
     std.sys.arg(mut cmd, "plugins/shared/")
     std.sys.arg(mut cmd, "plugins/blood/")
     std.sys.arg(mut cmd, "plugins/connect/")
+    std.sys.arg(mut cmd, "example/")
     let out = std.sys.Process.run_status(cmd)?
     "${out.stdout}${out.stderr}"
 }
