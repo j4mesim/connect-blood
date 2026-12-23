@@ -1,7 +1,7 @@
 /// Bugs in compression. See [[Mutant]].
 namespace mutants
 
-priv const COMPRESSION_MUTANTS: [Mutant; 29] = [
+priv const COMPRESSION_MUTANTS: [Mutant; 36] = [
     Mutant { bug: "reads any encoding as none", file: "compression", from: "    if name.eq_ignore_ascii_case(\"gzip\") { return .Some(.Gzip) }\n    .None", to: "    if name.eq_ignore_ascii_case(\"gzip\") { return .Some(.Gzip) }\n    .Some(.Identity)" },
     Mutant { bug: "compares an encoding case-sensitively", file: "compression", from: "if name.eq_ignore_ascii_case(\"gzip\") { return", to: "if name == \"gzip\" { return" },
     Mutant { bug: "compresses for any client", file: "compression", from: "if item[0..end].trim().eq_ignore_ascii_case(\"gzip\") && ", to: "if " },
@@ -14,7 +14,7 @@ priv const COMPRESSION_MUTANTS: [Mutant; 29] = [
     Mutant { bug: "decompresses without a limit", file: "compression", from: "decompress_into(data, limit, mut out)", to: "decompress_into(data, std.u64.MAX, mut out)" },
     Mutant { bug: "blames the server for a request that is bad gzip", file: "compression", from: "fail Error.new(.InvalidArgument, \"the request", to: "fail Error.new(.Internal, \"the request" },
     Mutant { bug: "calls a message that decompresses to too much malformed", file: "compression", from: ".Err(.OutputTooLarge) => .Some(.TooLarge)", to: ".Err(.OutputTooLarge) => .Some(.Malformed)" },
-    Mutant { bug: "reads a compressed request as a plain one", file: "server", from: "if compression == .Identity { handler", to: "if true { handler" },
+    Mutant { bug: "reads a compressed request as a plain one", file: "server", from: "let answer = if compression == .Identity {", to: "let answer = if true {" },
     Mutant { bug: "doesn't say that a message is compressed", file: "server", from: ".with_header(HEADER_ENCODING, \"gzip\")", to: "" },
     Mutant { bug: "doesn't flag a compressed message", file: "envelope", from: "push_frame(mut out, FLAG_COMPRESSED, small)", to: "push_frame(mut out, 0, small)" },
     Mutant { bug: "takes unknown flags", file: "envelope", from: "if flags != FLAG_COMPRESSED { fail", to: "if flags & FLAG_COMPRESSED == 0 { return .Identity }\n    if false { fail" },
@@ -31,4 +31,11 @@ priv const COMPRESSION_MUTANTS: [Mutant; 29] = [
     Mutant { bug: "doesn't name a request stream's compression", file: "client_stream", from: "if options.compression != .Identity { req", to: "if false { req" },
     Mutant { bug: "takes a stream that is compressed as a whole", file: "client_stream", from: "if named_compression(headers, HEADER_ENCODING) != .Some(.Identity) {", to: "if false {" },
     Mutant { bug: "holds the end of a stream to the limit of a message", file: "client_stream", from: "if ends { s.stream_limit } else { s.message_limit }", to: "s.message_limit" },
+    Mutant { bug: "ignores what a client sent when it doesn't say what it reads", file: "compression", from: "if !headers.contains(header) { return asked_in }", to: "" },
+    Mutant { bug: "holds a unary request to the limit before decompressing it", file: "server", from: "        let answer = if compression == .Identity {\n", to: "        if req.body_bytes().len() > options.max_request_bytes { fail request_too_large() }\n        let answer = if compression == .Identity {\n" },
+    Mutant { bug: "holds a frame to the limit before decompressing it", file: "envelope", from: "if flags & FLAG_COMPRESSED == 0 { limit } else { compressed_limit(limit) }", to: "limit" },
+    Mutant { bug: "waits for a compressed frame of any length", file: "envelope", from: "else { compressed_limit(limit) }", to: "else { std.u64.MAX }" },
+    Mutant { bug: "holds an answer to the limit before decompressing it", file: "client", from: "compressed_limit(options.max_response_bytes)", to: "options.max_response_bytes" },
+    Mutant { bug: "takes a header that isn't text for a missing one", file: "compression", from: "let name = header_text(headers, header)", to: "let name = headers.get(header) ?? \"\"" },
+    Mutant { bug: "takes a timeout that isn't text for none", file: "server", from: "if call.request_headers.contains(HEADER_TIMEOUT) {", to: "if call.request_headers.get(HEADER_TIMEOUT) is .Some(_) {" },
 ]

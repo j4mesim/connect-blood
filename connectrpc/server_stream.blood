@@ -81,7 +81,8 @@ pub fn serve_live_stream(
         return http.Response.empty(415).with_header("Accept-Post", STREAM_PROTO_AND_JSON)
     }
     let call = ServerCall { request_headers: request_headers(req) }
-    let compression = accepted_compression(call.request_headers, "connect-accept-encoding")
+    let asked_in = named_compression(call.request_headers, HEADER_STREAM_ENCODING) ?? .Identity
+    let compression = accepted_compression(call.request_headers, "connect-accept-encoding", asked_in)
     let frames: Vec<u8> = []
     let error: Option<Error> = .None
     match (try read_requests(req.body_bytes(), mut call, messages, codec, requests, options)) {
@@ -130,7 +131,7 @@ priv fn read_requests(
         let rest = body[at..body.len()]
         let .Some(frame) = frame_header(rest) else { fail cut_short() }
         let packed = message_compression(frame.flags, compression)?
-        if frame.len > options.max_request_bytes { fail request_too_large() }
+        if frame.len > longest_frame(frame.flags, options.max_request_bytes) { fail request_too_large() }
         if rest.len() < FRAME_HEADER + frame.len { fail cut_short() }
         let data = read_compressed_request(packed, rest[FRAME_HEADER..FRAME_HEADER + frame.len], options.max_request_bytes)?
         if data.len() > left { fail Error.new(.ResourceExhausted, "the request stream is larger than the server allows") }
@@ -148,8 +149,7 @@ priv fn cut_short() -> Error { Error.new(.InvalidArgument, "the request ends ins
 
 /// A stream compresses its messages one by one, never the body as a whole.
 priv fn accept_http_encoding(call: ServerCall) fails { Error } {
-    let encoding = call.request_headers.get(HEADER_ENCODING) ?? "identity"
-    if !encoding.eq_ignore_ascii_case("identity") {
+    if named_compression(call.request_headers, HEADER_ENCODING) != .Some(.Identity) {
         fail Error.new(.Unimplemented, "a stream's body can't be compressed as a whole")
     }
 }

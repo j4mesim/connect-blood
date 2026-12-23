@@ -148,7 +148,7 @@ A failed call raises `connectrpc.CallFailure`: an `error` with a code, message a
   ```
 
   Messages arrive as the server sends them with `http.Client.Live` or `http.Client.Reactor`; `http.ClientFetch` waits for the whole answer and buffers it under `max_stream_bytes`. A method that takes a stream is given a slice, sent in one go. The server's trailers are in `pets.replies.trailers` once the stream has ended.
-- **Limits.** `max_response_bytes` (4 MiB) limits each response message. `max_stream_bytes` (64 MiB) limits a whole stream, including the framing and end frame. Past either a call fails `resource_exhausted`.
+- **Limits.** `max_response_bytes` (4 MiB) limits each response message. `max_stream_bytes` (64 MiB) limits a whole stream as it arrives, including the framing and end frame; compressed messages may add up to more, since the client holds one at a time. Past either a call fails `resource_exhausted`.
 - **Compression.** A client reads gzip answers. `CallOptions { compression: .Gzip }` compresses requests too; a server that can't read them fails the call with `unimplemented`.
 - **JSON.** `CallOptions { codec: .Json }` sends and asks for JSON instead of binary Protobuf.
 - **Cancelling.** Cancelling the enclosing task scope ends the call with `Canceled`.

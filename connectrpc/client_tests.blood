@@ -45,7 +45,7 @@ test "a call sends the protocol headers and splits the trailers" {
         assert sent[0].headers.get("x-tag") == .Some("a")
         assert sent[0].headers.get("accept-encoding") == .Some("gzip")
         assert !sent[0].headers.contains("content-encoding")
-        assert sent[0].max_response_bytes == 4_194_304
+        assert sent[0].max_response_bytes == compressed_limit(4_194_304)
         assert sent[0].timeout.total_ms == 250
     }
 }
