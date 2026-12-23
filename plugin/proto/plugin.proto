@@ -1,0 +1,47 @@
+// The parts of protoc's plugin.proto and descriptor.proto that this plugin reads or changes. The generated messages keep
+// the fields that aren't listed here, so a descriptor passes through whole.
+syntax = "proto3";
+
+package plugin;
+
+message CodeGeneratorRequest {
+  repeated string file_to_generate = 1;
+  string parameter = 2;
+  repeated FileDescriptorProto proto_file = 15;
+}
+
+message CodeGeneratorResponse {
+  message File {
+    string name = 1;
+    string content = 15;
+  }
+  string error = 1;
+  uint64 supported_features = 2;
+  repeated File file = 15;
+}
+
+message FileDescriptorSet {
+  repeated FileDescriptorProto file = 1;
+}
+
+message FileDescriptorProto {
+  string name = 1;
+  string package = 2;
+  repeated DescriptorProto message_type = 4;
+  repeated EnumDescriptorProto enum_type = 5;
+}
+
+message DescriptorProto {
+  string name = 1;
+  repeated DescriptorProto nested_type = 3;
+  repeated EnumDescriptorProto enum_type = 4;
+}
+
+message EnumDescriptorProto {
+  string name = 1;
+  repeated EnumValueDescriptorProto value = 2;
+}
+
+message EnumValueDescriptorProto {
+  string name = 1;
+}

@@ -1,0 +1,5 @@
+version: v2
+clean: true
+plugins:
+  - local: ../target/protoc-gen-connect-blood
+    out: generated

@@ -1,0 +1,12 @@
+/// `connectrpc`: the Connect RPC protocol over HTTP: unary clients and servers, binary and JSON messages, errors, metadata
+/// and timeouts. `protoc-gen-connect-blood` generates typed clients and servers over it.
+Package {
+    name: "connectrpc"
+    caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+    test_caps: [.Clock]
+    deps: [
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "proto", source: .Blood, caps: [] }
+    ]
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}

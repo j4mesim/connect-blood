@@ -1,0 +1,12 @@
+/// `connectrpc.conformance`: the client and server that Connect's conformance suite drives to check `connectrpc` and the
+/// code `protoc-gen-connect-blood` writes.
+Package {
+    name: "connectrpc.conformance"
+    src: "."
+    entry: "connectrpc.conformance.main"
+    deps: [
+        Dep { name: "connectrpc", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "proto", source: .Blood, caps: [] }
+    ]
+}

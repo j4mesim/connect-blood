@@ -1,0 +1,150 @@
+/// Writes `.connect.blood`: a typed client, and a `service` to implement, for each service in a file. The names live in their
+/// own `<package>.connect` namespace, so they can't clash with messages, or with `bproto`'s gRPC sidecars.
+namespace connect_gen
+
+priv fn sidecar_path(source_path: str) -> str {
+    let stem = if source_path.ends_with(".proto") { source_path[0..source_path.len() - 6] } else { source_path }
+    "${stem}.connect.blood"
+}
+
+priv fn line(mut out: str, text: str) {
+    out.push(text)
+    out.push("\n")
+}
+
+/// The names one method's code needs. `messages` is what converts its messages to JSON.
+priv struct ConnectMethod { name: str, procedure: str, input: str, output: str, messages: str }
+
+priv fn method(names: std.Map<str, str>, tables: JsonTables, svc: proto.gen.Service, m: proto.gen.Method) -> ConnectMethod {
+    let t: str = tables.prefix
+    let rows: str = "messages: ${t}_MESSAGES, fields: ${t}_FIELDS, enums: ${t}_ENUMS, values: ${t}_VALUES"
+    let input: u32 = tables.messages.lookup_str(m.input) ?? 0
+    let output: u32 = tables.messages.lookup_str(m.output) ?? 0
+    ConnectMethod {
+        name: snake(m.name),
+        procedure: "${svc.full_name}/${m.name}",
+        input: names.lookup_str(m.input) ?? m.input,
+        output: names.lookup_str(m.output) ?? m.output,
+        messages: "connectrpc.Messages { schema: connectrpc.json.Schema { ${rows} }, input: ${input}, output: ${output} }",
+    }
+}
+
+/// Every message's full Blood name, by its name in the schema.
+priv fn message_names(schema: proto.gen.Schema) -> std.Map<str, str> {
+    let names = std.Map.new<str, str>()
+    for file in schema.files {
+        for m in file.messages {
+            let name = ident(m.blood_name)
+            let full = if file.package.is_empty() { name } else { "${namespace_of(file.package)}.${name}" }
+            names.insert_str_view(m.full_name, full)
+        }
+    }
+    names
+}
+
+priv fn is_unary(m: proto.gen.Method) -> bool { !m.client_streaming && !m.server_streaming }
+
+priv fn has_unary(svc: proto.gen.Service) -> bool {
+    for m in svc.methods { if is_unary(m) { return true } }
+    false
+}
+
+/// Says which methods have no code, so that a missing one isn't a mystery.
+priv fn emit_skipped(mut out: str, svc: proto.gen.Service) {
+    let skipped = false
+    for m in svc.methods {
+        if is_unary(m) { continue }
+        line(mut out, "// Not generated: `${m.name}` streams, which connectrpc doesn't support yet.")
+        skipped = true
+    }
+    if skipped { line(mut out, "") }
+}
+
+priv fn emit_server(mut out: str, svc: proto.gen.Service, methods: [ConnectMethod]) {
+    let name: str = ident(svc.name)
+    let snake: str = snake(svc.name)
+    line(mut out, "/// The server side of `${svc.full_name}`: provide a layer of it, and answer its routes with")
+    line(mut out, "/// [[serve_${snake}]].")
+    line(mut out, "pub service ${name} {")
+    for m in methods {
+        line(mut out, "    fn ${ident(m.name)}(mut call: connectrpc.ServerCall, request: ${m.input}) -> ${m.output} fails { connectrpc.Error }")
+    }
+    line(mut out, "}")
+    line(mut out, "")
+    line(mut out, "/// Adds `${svc.full_name}`'s routes, numbered from `first_id`, and returns the next free id.")
+    line(mut out, "pub fn add_${snake}_routes(mut b: http.RouterBuilder, first_id: u32) -> u32 fails { http.RouteConflict } {")
+    for i in 0..methods.len() {
+        line(mut out, "    b.add(.Post, \"/${methods[i].procedure}\", first_id + ${i})?")
+    }
+    line(mut out, "    first_id + ${methods.len()}")
+    line(mut out, "}")
+    line(mut out, "")
+    line(mut out, "/// Answers a request the router matched to one of [[add_${snake}_routes]]'s routes, under any prefix.")
+    line(mut out, "/// `None` means it matched something else, or nothing.")
+    line(mut out, "pub fn serve_${snake}(")
+    line(mut out, "    req: http.Request,")
+    line(mut out, "    options: connectrpc.ServerOptions = connectrpc.ServerOptions {},")
+    line(mut out, ") -> std.Option<http.Response> needs { ${name}, std.sys.Clock } {")
+    line(mut out, "    let .Some(route) = req.route_pattern() else { return .None }")
+    for m in methods {
+        line(mut out, "    if route.ends_with(\"/${m.procedure}\") {")
+        line(mut out, "        let messages = ${m.messages}")
+        line(mut out, "        return .Some(connectrpc.serve_method(req, options, messages, { call, body => try answer_${snake}_${m.name}(mut call, body) }))")
+        line(mut out, "    }")
+    }
+    line(mut out, "    .None")
+    line(mut out, "}")
+    for m in methods {
+        line(mut out, "")
+        line(mut out, "priv fn answer_${snake}_${m.name}(mut call: connectrpc.ServerCall, body: [u8]) -> std.Vec<u8> needs { ${name} } fails { connectrpc.Error } {")
+        line(mut out, "    let request = connectrpc.decode_request(body, { bytes, limits => try ${m.input}.decode(bytes, limits) })?")
+        line(mut out, "    ${m.output}.encode(${name}.${ident(m.name)}(mut call, request)?)")
+        line(mut out, "}")
+    }
+}
+
+priv fn emit_client(mut out: str, svc: proto.gen.Service, methods: [ConnectMethod]) {
+    let client: str = "${svc.name}Client"
+    line(mut out, "")
+    line(mut out, "/// Calls `${svc.full_name}` at `base_url`, such as `https://api.example.com`.")
+    line(mut out, "pub struct ${client} { pub base_url: str }")
+    for m in methods {
+        line(mut out, "")
+        line(mut out, "pub fn ${client}.${ident(m.name)}(")
+        line(mut out, "    client: ${client},")
+        line(mut out, "    request: ${m.input},")
+        line(mut out, "    options: connectrpc.CallOptions = connectrpc.CallOptions {},")
+        line(mut out, ") -> connectrpc.Reply<${m.output}> needs { http.Client } fails { connectrpc.CallFailure } {")
+        line(mut out, "    let messages = ${m.messages}")
+        line(mut out, "    let reply = connectrpc.call_method(client.base_url, \"${m.procedure}\", messages, ${m.input}.encode(request), options)?")
+        line(mut out, "    connectrpc.decode_reply(move reply, { bytes, limits => try ${m.output}.decode(bytes, limits) })?")
+        line(mut out, "}")
+    }
+}
+
+priv fn sidecar(schema: proto.gen.Schema, renamed: Renamed, file: proto.gen.FileModel) -> str {
+    let names = message_names(schema)
+    let out: str = ""
+    line(mut out, header(file.path))
+    line(mut out, "")
+    let namespace_name = if file.package.is_empty() { "connect" } else { "${namespace_of(file.package)}.connect" }
+    line(mut out, "namespace ${namespace_name};")
+    let tables: Option<JsonTables> = .None
+    for svc in file.services {
+        if tables is .None && has_unary(svc) { tables = .Some(emit_json_tables(mut out, schema, renamed, file, svc)) }
+        let methods: Vec<ConnectMethod> = []
+        for m in svc.methods {
+            if !is_unary(m) { continue }
+            if tables is .Some(t) { methods.push(method(names, t, svc, m)) }
+        }
+        line(mut out, "")
+        emit_skipped(mut out, svc)
+        if methods.is_empty() {
+            line(mut out, "// `${svc.full_name}` has no methods to generate.")
+            continue
+        }
+        emit_server(mut out, svc, methods)
+        emit_client(mut out, svc, methods)
+    }
+    out
+}

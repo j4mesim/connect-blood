@@ -1,0 +1,108 @@
+/// The conformance client: one call through `bproto --connect`'s generated client for each request
+/// the suite sends.
+namespace connectrpc.conformance
+
+priv fn run_client() needs {
+    std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+    std.tasks.Tasks, http.HostLookup,
+} fails { std.sys.IoError, proto.Error } {
+    let input = std.bytes.Bytes.new()
+    while read_message(mut input)? is .Some(message) {
+        let request = connectrpc.conformance.v1.ClientCompatRequest.decode(message, proto.Options {})?
+        // The suite serves on loopback without TLS.
+        let config = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
+        let result = provide { http.ClientFetch(config) } { call(request) }
+        let response = connectrpc.conformance.v1.ClientCompatResponse { test_name: request.test_name.clone(), result: .Some(result) }
+        write_message(connectrpc.conformance.v1.ClientCompatResponse.encode(response))?
+    }
+}
+
+priv fn unsupported(what: str) -> connectrpc.conformance.v1.ClientCompatResponse_Result {
+    .Error(connectrpc.conformance.v1.ClientErrorResult { message: "the Blood client doesn't support ${what}" })
+}
+
+priv fn call(request: connectrpc.conformance.v1.ClientCompatRequest) -> connectrpc.conformance.v1.ClientCompatResponse_Result needs {
+    http.Client, std.sys.Clock, std.tasks.Tasks,
+} {
+    if request.stream_type != .Unary { return unsupported("streaming") }
+    if request.raw_request is .Some(_) { return unsupported("raw requests") }
+    if request.request_messages.len() != 1 { return unsupported("a unary call without exactly one message") }
+    let options = connectrpc.CallOptions {}
+    add_headers(mut options.headers, request.request_headers)
+    if request.codec == .Json { options.codec = .Json }
+    if request.timeout_ms is .Some(ms) { options.timeout_ms = .Some(ms.to_u64()) }
+    if request.message_receive_limit > 0 { options.max_response_bytes = request.message_receive_limit.to_u64() }
+    std.sys.Clock.sleep(std.time.millis(request.request_delay_ms.to_i64()))
+    let result = connectrpc.conformance.v1.ClientResponseResult {}
+    match send(request, options) {
+        .Ok(reply) => {
+            result.response_headers = from_headers(reply.headers)
+            result.response_trailers = from_headers(reply.trailers)
+            // An absent payload is still one response.
+            result.payloads.push(reply.message ?? connectrpc.conformance.v1.ConformancePayload {})
+        },
+        .Err(e) => {
+            result.response_headers = from_headers(e.headers)
+            result.response_trailers = from_headers(e.trailers)
+            let details: Vec<google.protobuf.Any> = []
+            for d in e.error.details { details.push(to_any(d.type_name, d.value.clone())) }
+            result.error = .Some(connectrpc.conformance.v1.Error { code: from_code(e.error.code), message: .Some(e.error.message.clone()), details })
+        },
+    }
+    .Response(result)
+}
+
+priv fn unreadable(e: proto.Error) -> connectrpc.CallFailure {
+    connectrpc.CallFailure { error: connectrpc.Error.new(.InvalidArgument, std.text.show(e)) }
+}
+
+/// Calls the generated method that `request` names.
+priv fn call_method(
+    request: connectrpc.conformance.v1.ClientCompatRequest,
+    options: connectrpc.CallOptions,
+) -> connectrpc.Reply<Option<connectrpc.conformance.v1.ConformancePayload>> needs { http.Client } fails { connectrpc.CallFailure } {
+    let client = connectrpc.conformance.v1.connect.ConformanceServiceClient { base_url: "http://${request.host}:${request.port}" }
+    let sent: [u8] = request.request_messages[0].value
+    match request.method ?? "" {
+        "Unary" => {
+            let message = try { connectrpc.conformance.v1.UnaryRequest.decode(sent, proto.Options {})? } catch { e => fail unreadable(e) }
+            let connectrpc.Reply { message: response, headers, trailers } = client.unary(message, options)?
+            connectrpc.Reply { message: response.payload, headers, trailers }
+        },
+        "IdempotentUnary" => {
+            let message = try { connectrpc.conformance.v1.IdempotentUnaryRequest.decode(sent, proto.Options {})? } catch { e => fail unreadable(e) }
+            let connectrpc.Reply { message: response, headers, trailers } = client.idempotent_unary(message, options)?
+            connectrpc.Reply { message: response.payload, headers, trailers }
+        },
+        _ => {
+            let connectrpc.Reply { headers, trailers, .. } = client.unimplemented(connectrpc.conformance.v1.UnimplementedRequest {}, options)?
+            connectrpc.Reply { message: .None, headers, trailers }
+        },
+    }
+}
+
+/// Makes the call, cancelling it part-way when the suite asks for that.
+priv fn send(
+    request: connectrpc.conformance.v1.ClientCompatRequest,
+    options: connectrpc.CallOptions,
+) -> Result<connectrpc.Reply<Option<connectrpc.conformance.v1.ConformancePayload>>, connectrpc.CallFailure> needs { http.Client, std.sys.Clock, std.tasks.Tasks } {
+    let cancel_ms: Option<u64> = match request.cancel {
+        .Some(cancel) => match cancel.cancel_timing {
+            .Some(.AfterCloseSendMs(ms)) => .Some(ms.to_u64()),
+            // A unary call has no earlier moment to cancel at.
+            _ => .Some(0),
+        },
+        .None => .None,
+    }
+    let .Some(ms) = cancel_ms else { return try call_method(request, options) }
+    scope {
+        let token = std.tasks.scope_token()
+        let canceler = fork {
+            std.sys.Clock.sleep(std.time.millis(ms.to_i64()))
+            token.cancel()
+        }
+        let result: Result<connectrpc.Reply<Option<connectrpc.conformance.v1.ConformancePayload>>, connectrpc.CallFailure> = try call_method(request, options)
+        let _ = std.tasks.Task.join_ok<()>(move canceler)
+        result
+    }
+}
