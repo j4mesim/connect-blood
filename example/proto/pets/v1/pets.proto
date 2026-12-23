@@ -1,0 +1,49 @@
+syntax = "proto3";
+
+package pets.v1;
+
+import "google/protobuf/timestamp.proto";
+import "money/money.proto";
+
+// Pets keeps the pets.
+service Pets {
+  rpc GetPet(GetPetRequest) returns (Pet);
+  // Match is a word Blood keeps for itself.
+  rpc Match(MatchRequest) returns (GetPetRequest);
+  rpc WatchPets(GetPetRequest) returns (stream Pet);
+}
+
+service Shop {
+  rpc PriceOf(Pet) returns (money.Price);
+}
+
+message GetPetRequest {
+  int64 pet_id = 1;
+}
+
+message MatchRequest {
+  oneof by {
+    string name = 1;
+    Mood mood = 2;
+  }
+}
+
+message Pet {
+  int64 pet_id = 1;
+  string name = 2;
+  Mood mood = 3;
+  optional int32 age = 4;
+  map<string, money.Price> costs = 5;
+  google.protobuf.Timestamp born = 6;
+
+  enum Coat {
+    COAT_UNKNOWN = 0;
+    COAT_FLUFFY = 1;
+  }
+  repeated Coat coats = 7;
+}
+
+enum Mood {
+  MOOD_UNKNOWN = 0;
+  MOOD_HAPPY = 1;
+}

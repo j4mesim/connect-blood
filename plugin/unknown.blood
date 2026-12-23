@@ -1,0 +1,56 @@
+/// Blood's own generator refuses an enum value like `STATUS_UNKNOWN`: its variant would be `Unknown`, which every
+/// generated enum has for numbers the schema doesn't list. Here such a value goes in as `STATUS_UNKNOWN_VALUE`, so its
+/// variant is `UnknownValue`. JSON still needs the schema's own name, so the old names are kept.
+namespace connect_gen
+
+/// The schema's names for renamed values, by [[value_key]].
+priv struct Renamed { names: std.Map<str, str> }
+
+priv fn value_key(enum_name: str, value: str) -> str { "${enum_name}/${value}" }
+
+/// The name `value` has in the schema.
+priv fn original_name(r: Renamed, enum_name: str, value: str) -> str { r.names.lookup_str(value_key(enum_name, value)) ?? value }
+
+priv fn rename_unknown(mut files: Vec<plugin.FileDescriptorProto>) -> Renamed {
+    let r = Renamed { names: std.Map.new<str, str>() }
+    for i in 0..files.len() {
+        let package = files[i].package.clone()
+        rename_in_enums(mut r, package, mut files[i].enum_type)
+        rename_in_messages(mut r, package, mut files[i].message_type)
+    }
+    r
+}
+
+priv fn rename_in_messages(mut r: Renamed, scope: str, mut messages: Vec<plugin.DescriptorProto>) {
+    for i in 0..messages.len() {
+        let name = within(scope, messages[i].name)
+        rename_in_enums(mut r, name, mut messages[i].enum_type)
+        rename_in_messages(mut r, name, mut messages[i].nested_type)
+    }
+}
+
+priv fn rename_in_enums(mut r: Renamed, scope: str, mut enums: Vec<plugin.EnumDescriptorProto>) {
+    for i in 0..enums.len() {
+        let enum_name = enums[i].name.clone()
+        for j in 0..enums[i].value.len() {
+            let old = enums[i].value[j].name.clone()
+            let .Some(suffix) = unknown_suffix(enum_name, old) else { continue }
+            let new = "${old}${suffix}"
+            r.names.insert(value_key(within(scope, enum_name), new), old)
+            enums[i].value[j].name = new
+        }
+    }
+}
+
+/// What to add to a value whose variant would be `Unknown`. Variants leave out the enum's name: `Status.STATUS_UNKNOWN`.
+priv fn unknown_suffix(enum_name: str, value: str) -> Option<str> {
+    let prefix = "${screaming_snake(enum_name)}_"
+    let own = if value.starts_with(prefix) { value[prefix.len()..value.len()] } else { value }
+    match own {
+        "UNKNOWN" => .Some("_VALUE"),
+        "Unknown" | "unknown" => .Some("Value"),
+        _ => .None,
+    }
+}
+
+priv fn within(scope: str, name: str) -> str { if scope.is_empty() { name.clone() } else { "${scope}.${name}" } }

@@ -1,0 +1,111 @@
+/// Calls the generated code: a client and a server that only share the schema.
+namespace example
+
+priv layer Shelter: pets.v1.connect.Pets {
+    fn get_pet(mut call: connectrpc.ServerCall, request: pets.v1.GetPetRequest) -> pets.v1.Pet fails { connectrpc.Error } {
+        if request.pet_id == 0 { fail connectrpc.Error.new(.NotFound, "no such pet") }
+        call.response_trailers.append("x-cost", "1") ?? ()
+        pets.v1.Pet { pet_id: request.pet_id, name: "Rex", coats: [.UnknownValue, .Fluffy] }
+    }
+
+    fn r#match(mut _call: connectrpc.ServerCall, _request: pets.v1.MatchRequest) -> pets.v1.GetPetRequest fails { connectrpc.Error } {
+        pets.v1.GetPetRequest { pet_id: 7 }
+    }
+}
+
+priv layer Till: pets.v1.connect.Shop {
+    fn price_of(mut _call: connectrpc.ServerCall, request: pets.v1.Pet) -> money.Price fails { connectrpc.Error } {
+        money.Price { currency: "EUR", cents: request.pet_id * 100 }
+    }
+}
+
+priv layer Site: http.App needs { pets.v1.connect.Pets, pets.v1.connect.Shop, std.sys.Clock } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        let next = pets.v1.connect.add_pets_routes(mut b, 0)?
+        b.push_prefix("/api")?
+        let _ = pets.v1.connect.add_shop_routes(mut b, next)?
+        let _ = b.pop_prefix()
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if pets.v1.connect.serve_pets(req) is .Some(res) { return res }
+        // Without a check for unmatched requests, to show that the generated code makes its own.
+        pets.v1.connect.serve_shop(req) ?? http.Response.status(404)
+    }
+}
+
+/// What `Site` answers to `body`, as the response a client would get.
+priv fn answer(path: str, body: [u8], codec: connectrpc.Codec = .Proto) -> http.ClientStubConfig needs { http.App } fails { http.InvalidHeader } {
+    let res = http.call(.Post, path, "content-type: ${codec.content_type()}\r\n", std.text.from_utf8_lossy(body))
+    let headers = http.ClientHeaders.new()
+    headers.append("content-type", res.content_type)?
+    if res.header("trailer-x-cost") is .Some(cost) { headers.append("trailer-x-cost", cost)? }
+    http.ClientStubConfig.empty().with_route(
+        http.StubRoute.ok(.Post, .Exact { path: path.clone() }, res.status, move headers, res.body.as_bytes().to_vec()),
+    )
+}
+
+test "a generated client and server understand each other" {
+    provide { std.sys.Clock.Test, Shelter, Till, Site } {
+        let asked = pets.v1.GetPetRequest { pet_id: 7 }
+        let sent = asked.encode()
+        provide { http.Client.Stub(answer("/pets.v1.Pets/GetPet", sent)?) } {
+            let reply = pets.v1.connect.PetsClient { base_url: "https://a.test" }.get_pet(asked)?
+            assert reply.message.name == "Rex"
+            assert reply.message.coats == [.UnknownValue, .Fluffy]
+            assert reply.trailers.get("x-cost") == .Some("1")
+            let requests = http.ClientStubCtrl.requests()
+            assert requests[0].url == "https://a.test/pets.v1.Pets/GetPet"
+            match requests[0].body {
+                .Bytes { data } => assert data == sent,
+                _ => assert false,
+            }
+        }
+    }
+}
+
+test "they speak JSON when asked, with the schema's own names" {
+    provide { std.sys.Clock.Test, Shelter, Till, Site } {
+        let json = "{\"petId\":\"7\"}"
+        let res = http.call(.Post, "/pets.v1.Pets/GetPet", "content-type: application/json; charset=UTF-8\r\n", json)
+        assert res.status == 200
+        assert res.content_type == "application/json"
+        assert res.body.as_bytes() == b"{\"petId\":\"7\",\"name\":\"Rex\",\"coats\":[\"COAT_UNKNOWN\",\"COAT_FLUFFY\"]}"
+        provide { http.Client.Stub(answer("/pets.v1.Pets/GetPet", json, .Json)?) } {
+            let client = pets.v1.connect.PetsClient { base_url: "https://a.test" }
+            let reply = client.get_pet(pets.v1.GetPetRequest { pet_id: 7 }, connectrpc.CallOptions { codec: .Json })?
+            assert reply.message.coats == [.UnknownValue, .Fluffy]
+            let requests = http.ClientStubCtrl.requests()
+            assert requests[0].headers.get("content-type") == .Some("application/json")
+            match requests[0].body {
+                .Bytes { data } => assert data == b"{\"petId\":\"7\"}",
+                _ => assert false,
+            }
+        }
+    }
+}
+
+test "a generated client fails with the server's error" {
+    provide { std.sys.Clock.Test, Shelter, Till, Site } {
+        provide { http.Client.Stub(answer("/pets.v1.Pets/GetPet", [])?) } {
+            match (try pets.v1.connect.PetsClient { base_url: "https://a.test" }.get_pet(pets.v1.GetPetRequest {})) {
+                .Ok(_) => assert false,
+                .Err(e) => assert e.error == connectrpc.Error.new(.NotFound, "no such pet"),
+            }
+        }
+    }
+}
+
+test "two services share an app, and one may have a prefix" {
+    provide { std.sys.Clock.Test, Shelter, Till, Site } {
+        let pet = pets.v1.Pet { pet_id: 3 }
+        provide { http.Client.Stub(answer("/api/pets.v1.Shop/PriceOf", pet.encode())?) } {
+            let client = pets.v1.connect.ShopClient { base_url: "https://a.test/api" }
+            assert client.price_of(pet)?.message == money.Price { currency: "EUR", cents: 300 }
+        }
+        let proto_type = "content-type: application/proto\r\n"
+        assert http.call(.Post, "/pets.v1.Shop/PriceOf", proto_type).status == 404
+        assert http.call(.Post, "/pets.v1.Pets/WatchPets", proto_type).status == 404
+        assert http.call(.Post, "/pets.v1.Pets/GetPet", proto_type, "\u{1}").status == 400
+    }
+}

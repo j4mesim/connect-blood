@@ -1,0 +1,8 @@
+syntax = "proto3";
+
+package money;
+
+message Price {
+  string currency = 1;
+  int64 cents = 2;
+}

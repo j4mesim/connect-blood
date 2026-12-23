@@ -1,0 +1,5 @@
+/// `mutants`: puts one bug at a time into the other packages and checks that their tests notice.
+Package {
+    name: "mutants"
+    entry: "mutants.main"
+}

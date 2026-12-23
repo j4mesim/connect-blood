@@ -1,0 +1,11 @@
+/// `example`: the generated code in use, and the tests that call it.
+Package {
+    name: "example"
+    caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+    test_caps: [.Clock]
+    deps: [
+        Dep { name: "connectrpc", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "proto", source: .Blood, caps: [] }
+    ]
+}

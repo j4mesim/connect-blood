@@ -1,0 +1,52 @@
+/// Blood names for what a schema declares. Messages and enums arrive with theirs from `proto.gen`, which keeps the rest of
+/// its naming to itself; these follow the same rules.
+namespace connect_gen
+
+/// Words that can't be a name unless written `r#word`.
+priv const KEYWORDS: [str; 67] = [
+    "Self", "String", "Substring", "_", "all", "any", "as", "assert", "break", "buf", "bundle", "catch", "const",
+    "continue", "copy", "default", "defer", "dyn", "else", "ensures", "enum", "errdefer", "extern", "fail", "fails",
+    "false", "fn", "for", "fork", "from", "if", "impl", "in", "is", "layer", "let", "linear", "loop", "match", "move",
+    "mut", "namespace", "needs", "priv", "provide", "pub", "quote", "race", "recur", "region", "requires", "return",
+    "scope", "self", "service", "shareable", "simd", "struct", "suspends", "test", "trait", "true", "try", "type",
+    "view", "where", "while",
+]
+
+priv fn ident(name: str) -> str {
+    for word in KEYWORDS { if word == name { return "r#${name}" } }
+    name.clone()
+}
+
+/// A dotted package, with each part escaped.
+priv fn namespace_of(package: str) -> str {
+    let out: str = ""
+    for part in package.split(".") {
+        if !out.is_empty() { out.push(".") }
+        out.push(ident(part))
+    }
+    out
+}
+
+/// `GetURL` as `get_url`.
+priv fn snake(name: str) -> str { std.text.ascii_lower_str(with_word_breaks(name)) }
+
+/// `BuildLog` as `BUILD_LOG`.
+priv fn screaming_snake(name: str) -> str { std.text.ascii_upper_str(with_word_breaks(name)) }
+
+/// `name` with a `_` before each capital that starts a word. Protobuf's names are ASCII.
+priv fn with_word_breaks(name: str) -> str {
+    let out: str = ""
+    let from: u64 = 0
+    for i in 1..name.len() {
+        if !std.text.is_ascii_upper(name.byte(i)) { continue }
+        let prev = name.byte(i - 1)
+        let next_lower = i + 1 < name.len() && std.text.is_ascii_lower(name.byte(i + 1))
+        if std.text.is_ascii_lower(prev) || (std.text.is_ascii_upper(prev) && next_lower) {
+            out.push(name[from..i])
+            out.push("_")
+            from = i
+        }
+    }
+    out.push(name[from..name.len()])
+    out
+}
