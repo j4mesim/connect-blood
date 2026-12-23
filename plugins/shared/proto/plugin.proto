@@ -29,6 +29,22 @@ message FileDescriptorProto {
   string package = 2;
   repeated DescriptorProto message_type = 4;
   repeated EnumDescriptorProto enum_type = 5;
+  repeated ServiceDescriptorProto service = 6;
+}
+
+message ServiceDescriptorProto {
+  string name = 1;
+  repeated MethodDescriptorProto method = 2;
+}
+
+message MethodDescriptorProto {
+  string name = 1;
+  MethodOptions options = 4;
+}
+
+message MethodOptions {
+  // 1 is NO_SIDE_EFFECTS, and 2 is IDEMPOTENT.
+  int32 idempotency_level = 34;
 }
 
 message DescriptorProto {

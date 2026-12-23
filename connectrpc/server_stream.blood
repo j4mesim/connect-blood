@@ -121,7 +121,8 @@ priv fn read_requests(
     requests: Requests,
     options: ServerOptions,
 ) -> Vec<Vec<u8>> needs { std.sys.Clock } fails { Error } {
-    let compression = accept(mut call, HEADER_STREAM_ENCODING)?
+    let encoding = call.request_headers.get(HEADER_STREAM_ENCODING) ?? ""
+    let compression = accept(mut call, encoding)?
     accept_http_encoding(call)?
     let out: Vec<Vec<u8>> = []
     let at: u64 = 0

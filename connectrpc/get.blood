@@ -1,0 +1,96 @@
+/// Calls sent as GET requests, which browsers and proxies can cache. The message travels in the URL, so this is only for
+/// a method whose schema says it has no side effects.
+namespace connectrpc
+
+/// Whether a method may change anything, from `idempotency_level` in its schema.
+@derive(Copy, Eq)
+pub enum SideEffects {
+    /// The schema doesn't say, so every call is a POST.
+    Possible,
+    /// The schema says `NO_SIDE_EFFECTS`.
+    Never,
+}
+
+/// The URL that carries `message`, already compressed as `options` says, or `None` when that is longer than
+/// `options.max_get_url_bytes`. The parameters are in the order the protocol recommends, so that caches see one URL
+/// for one call.
+priv fn get_url(base_url: str, procedure: str, message: [u8], options: CallOptions) -> Option<str> {
+    if message.len() > options.max_get_url_bytes { return .None }
+    let url: str = "${procedure_url(base_url, procedure)}?connect=v1"
+    let readable = options.codec == .Json && options.compression == .Identity
+    if !readable { url.push("&base64=1") }
+    if options.compression != .Identity { url.push("&compression=${options.compression.wire_name()}") }
+    url.push("&encoding=${match options.codec { .Proto => "proto", .Json => "json" }}&message=")
+    if readable { std.enc.push_percent_bytes(mut url, message, .Component) } else { url.push(std.enc.base64_str(message, .UrlNoPad)) }
+    if url.len() > options.max_get_url_bytes { .None } else { .Some(url) }
+}
+
+/// Answers `req`, a GET of a procedure's path, or a HEAD, whose body the HTTP server leaves out.
+priv fn serve_get(
+    req: http.Request,
+    options: ServerOptions,
+    messages: Messages,
+    handler: |mut ServerCall, [u8]| -> Result<Vec<u8>, Error>,
+) -> http.Response needs { std.sys.Clock } {
+    let query = req.query()
+    let codec: Codec = match query_text(query, "encoding") {
+        "proto" => .Proto,
+        "json" => .Json,
+        _ => return http.Response.empty(415).with_header("Accept-Post", PROTO_AND_JSON),
+    }
+    let call = ServerCall { request_headers: request_headers(req) }
+    let response = match (try query_message(query)) {
+        .Ok(message) => respond(mut call, query_text(query, "compression"), message, options, codec, { mut call, body =>
+            try {
+                let answer = handler(mut call, read_request(messages, codec, body)?)?
+                .Ok(write_response(messages, codec, answer)?)
+            } catch { e => .Err(e) }
+        }),
+        .Err(e) => error_response(e),
+    }
+    // A cache mustn't give a compressed answer to a client that can't read it.
+    (move response).with_added_header("vary", "accept-encoding")
+}
+
+/// The message in `query`, still compressed.
+priv fn query_message(query: [u8]) -> Vec<u8> fails { Error } {
+    let version = query_text(query, "connect")
+    if !version.is_empty() && version != "v1" { fail Error.new(.InvalidArgument, "the connect parameter must be \"v1\"") }
+    let .Some(escaped) = query_value(query, "message") else { fail Error.new(.InvalidArgument, "the message parameter is missing") }
+    let message = match (try std.enc.percent_decode_form_bytes(escaped)) {
+        .Ok(bytes) => bytes,
+        .Err(_) => fail Error.new(.InvalidArgument, "the message parameter has a broken escape"),
+    }
+    if query_text(query, "base64") != "1" { return message }
+    // Padding is optional.
+    let end = message.len()
+    while end > 0 && message[end - 1] == '=' { end -= 1 }
+    match (try std.enc.base64_decode_vec(message[0..end], .UrlNoPad)) {
+        .Ok(data) => data,
+        .Err(_) => fail Error.new(.InvalidArgument, "the message parameter isn't valid base64"),
+    }
+}
+
+/// The value of `name` in `query`, or an empty string. One with a broken escape is left as it is, which nothing expects.
+priv fn query_text(query: [u8], name: str) -> str {
+    let escaped = query_value(query, name) ?? []
+    std.text.from_utf8_lossy(match (try std.enc.percent_decode_form_bytes(escaped)) { .Ok(value) => value, .Err(_) => escaped })
+}
+
+/// The value of the first parameter called `name` in `query`, with its escapes.
+priv fn query_value(query: [u8], name: str) -> Option<Vec<u8>> {
+    let wanted: [u8] = name
+    let at: u64 = 0
+    while at < query.len() {
+        let end = at
+        while end < query.len() && query[end] != '&' { end += 1 }
+        let equals = at
+        while equals < end && query[equals] != '=' { equals += 1 }
+        if query[at..equals] == wanted {
+            let from = if equals < end { equals + 1 } else { end }
+            return .Some(query[from..end].to_vec())
+        }
+        at = end + 1
+    }
+    .None
+}

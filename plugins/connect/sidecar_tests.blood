@@ -58,6 +58,24 @@ test "a sidecar has its own namespace and uses full type names" {
     has(c, "    b.add_with_plan(.Post, \"/sample.v1.Sample/fill\", first_id + 4, .Worker {})?\n    first_id + 5\n")
 }
 
+test "only a method that the schema says is safe, and that takes and answers one message, gets a GET route" {
+    let request = protoc_gen.request_for([("sample.proto", PETS), ("other.proto", OTHER)], ["sample.proto"])
+    // 1 is `NO_SIDE_EFFECTS` and 2 is `IDEMPOTENT`. `Watch` answers with a stream.
+    for f in 0..request.proto_file.len() {
+        for s in 0..request.proto_file[f].service.len() {
+            for m in 0..request.proto_file[f].service[s].method.len() {
+                let level: i32 = match request.proto_file[f].service[s].method[m].name { "GetURL" | "Watch" => 1, "Match" => 2, _ => 0 }
+                request.proto_file[f].service[s].method[m].options = .Some(plugin.MethodOptions { idempotency_level: level })
+            }
+        }
+    }
+    let c = written(request, "sample.connect.blood")
+    has(c, "    b.add_with_plan(.Post, \"/sample.v1.Sample/GetURL\", first_id + 1, .Worker {})?\n    b.add_with_plan(.Get, \"/sample.v1.Sample/GetURL\", first_id + 2, .Worker {})?\n    b.add_with_plan(.Post, \"/sample.v1.Sample/Match\", first_id + 3, .Worker {})?\n")
+    has(c, "    first_id + 6\n")
+    assert std.text.split(c, "(.Get,").len() == 2
+    assert std.text.split(c, ".Never, ").len() == 3
+}
+
 test "a schema without a package, or with a keyword in it, still has a namespace" {
     let source = "message M {}\nservice S { rpc Go(M) returns (M); }\n"
     has(written(protoc_gen.request_for([("a.proto", "syntax = \"proto3\";\n${source}")], ["a.proto"]), "a.connect.blood"), "\nnamespace connect;\n")

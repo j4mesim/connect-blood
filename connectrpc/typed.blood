@@ -9,13 +9,18 @@ pub struct Messages {
     pub output: u32,
 }
 
-/// [[serve_unary]] that also takes and answers JSON. `handler` always works with binary Protobuf.
+/// [[serve_unary]] that also takes and answers JSON, and takes a GET when the method has no side effects. `handler` always
+/// works with binary Protobuf.
 pub fn serve_method(
     req: http.Request,
     options: ServerOptions,
     messages: Messages,
+    effects: SideEffects,
     handler: |mut ServerCall, [u8]| -> Result<Vec<u8>, Error>,
 ) -> http.Response needs { std.sys.Clock } {
+    if effects == .Never && (req.method() == .Get || req.method() == .Head) {
+        return serve_get(req, options, messages, { mut call, body => handler(mut call, body) })
+    }
     if !is_media_type(req.header("content-type") ?? "", CONTENT_TYPE_JSON) {
         return serve(req, options, .Proto, PROTO_AND_JSON, { mut call, body => handler(mut call, body) })
     }
@@ -27,11 +32,13 @@ pub fn serve_method(
     })
 }
 
-/// [[unary]] for a message in binary Protobuf, sent as `options.codec` says. So is the reply's.
+/// [[unary]] for a message in binary Protobuf, sent as `options.codec` says. So is the reply's. A method without side
+/// effects may be called with a GET: see [[CallOptions]].
 pub fn call_method(
     base_url: str,
     procedure: str,
     messages: Messages,
+    effects: SideEffects,
     move message: Vec<u8>,
     options: CallOptions,
 ) -> Reply<Vec<u8>> needs { http.Client } fails { CallFailure } {
@@ -39,7 +46,7 @@ pub fn call_method(
         .Ok(bytes) => bytes,
         .Err(e) => fail CallFailure { error: unwritable_request(e) },
     }
-    let Reply { message: answer, headers, trailers } = unary(base_url, procedure, request, options)?
+    let Reply { message: answer, headers, trailers } = send_unary(base_url, procedure, effects, request, options)?
     match (try read_response(messages, options.codec, answer)) {
         .Ok(bytes) => Reply { message: bytes, headers, trailers },
         .Err(error) => fail CallFailure { error, headers, trailers },

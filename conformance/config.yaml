@@ -11,6 +11,6 @@ features:
   supports_h2c: false
   supports_tls: false
   supports_trailers: false
-  supports_connect_get: false
+  supports_connect_get: true
   supports_message_receive_limit: true
   supports_half_duplex_bidi_over_http1: true

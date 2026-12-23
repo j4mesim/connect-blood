@@ -203,6 +203,7 @@ pub struct FileDescriptorProto {
     pub package: str = "",
     pub message_type: std.Vec<DescriptorProto> = [],
     pub enum_type: std.Vec<EnumDescriptorProto> = [],
+    pub r#service: std.Vec<ServiceDescriptorProto> = [],
     pub unknown: proto.UnknownFields = proto.UnknownFields.empty(),
 }
 
@@ -212,6 +213,7 @@ pub fn FileDescriptorProto.encoded_len(msg: FileDescriptorProto) -> u64 {
     if msg.package.len() != 0 { n += 1u64 + proto.size_varint(msg.package.len()) + msg.package.len() }
     for v in msg.message_type { let _s = DescriptorProto.encoded_len(v); n += 1u64 + proto.size_varint(_s) + _s }
     for v in msg.enum_type { let _s = EnumDescriptorProto.encoded_len(v); n += 1u64 + proto.size_varint(_s) + _s }
+    for v in msg.r#service { let _s = ServiceDescriptorProto.encoded_len(v); n += 1u64 + proto.size_varint(_s) + _s }
     n + msg.unknown.len()
 }
 
@@ -220,6 +222,7 @@ pub fn FileDescriptorProto.write(msg: FileDescriptorProto, mut w: proto.Writer) 
     w.string(2, msg.package)
     for v in msg.message_type { w.write_message_header(4, DescriptorProto.encoded_len(v)); DescriptorProto.write(v, mut w) }
     for v in msg.enum_type { w.write_message_header(5, EnumDescriptorProto.encoded_len(v)); EnumDescriptorProto.write(v, mut w) }
+    for v in msg.r#service { w.write_message_header(6, ServiceDescriptorProto.encoded_len(v)); ServiceDescriptorProto.write(v, mut w) }
     w.unknown_fields(msg.unknown)
 }
 
@@ -253,6 +256,159 @@ pub fn FileDescriptorProto.merge_reader(move msg: FileDescriptorProto, mut r: pr
                 let item = EnumDescriptorProto.merge_reader(move fresh, mut sub, data)?
                 out.enum_type.push(item)
             },
+            6 => {
+                let sub = r.child(data, f)?
+                let fresh = ServiceDescriptorProto {}
+                let item = ServiceDescriptorProto.merge_reader(move fresh, mut sub, data)?
+                out.r#service.push(item)
+            },
+            _ => r.keep_unknown(data, f, mut out.unknown)?,
+        }
+    }
+    out
+}
+
+@derive(Eq, Show, std.Default)
+pub struct ServiceDescriptorProto {
+    pub name: str = "",
+    pub method: std.Vec<MethodDescriptorProto> = [],
+    pub unknown: proto.UnknownFields = proto.UnknownFields.empty(),
+}
+
+pub fn ServiceDescriptorProto.encoded_len(msg: ServiceDescriptorProto) -> u64 {
+    let n: u64 = 0
+    if msg.name.len() != 0 { n += 1u64 + proto.size_varint(msg.name.len()) + msg.name.len() }
+    for v in msg.method { let _s = MethodDescriptorProto.encoded_len(v); n += 1u64 + proto.size_varint(_s) + _s }
+    n + msg.unknown.len()
+}
+
+pub fn ServiceDescriptorProto.write(msg: ServiceDescriptorProto, mut w: proto.Writer) {
+    w.string(1, msg.name)
+    for v in msg.method { w.write_message_header(2, MethodDescriptorProto.encoded_len(v)); MethodDescriptorProto.write(v, mut w) }
+    w.unknown_fields(msg.unknown)
+}
+
+pub fn ServiceDescriptorProto.encode(msg: ServiceDescriptorProto) -> std.Vec<u8> {
+    let w = proto.Writer.with_capacity(ServiceDescriptorProto.encoded_len(msg))
+    ServiceDescriptorProto.write(msg, mut w)
+    w.finish()
+}
+
+pub fn ServiceDescriptorProto.decode(data: [u8], opts: proto.Options) -> ServiceDescriptorProto fails { proto.Error } {
+    let msg = ServiceDescriptorProto {}
+    let r = proto.Reader.new(data, opts)?
+    ServiceDescriptorProto.merge_reader(move msg, mut r, data)?
+}
+
+pub fn ServiceDescriptorProto.merge_reader(move msg: ServiceDescriptorProto, mut r: proto.Reader, data: [u8]) -> ServiceDescriptorProto fails { proto.Error } {
+    let out: ServiceDescriptorProto = msg
+    while r.next(data)? is .Some(f) {
+        match f.number() {
+            1 => out.name = r.string(data, f)?,
+            2 => {
+                let sub = r.child(data, f)?
+                let fresh = MethodDescriptorProto {}
+                let item = MethodDescriptorProto.merge_reader(move fresh, mut sub, data)?
+                out.method.push(item)
+            },
+            _ => r.keep_unknown(data, f, mut out.unknown)?,
+        }
+    }
+    out
+}
+
+@derive(Eq, Show, std.Default)
+pub struct MethodDescriptorProto {
+    pub name: str = "",
+    pub options: std.Option<MethodOptions> = .None,
+    pub unknown: proto.UnknownFields = proto.UnknownFields.empty(),
+}
+
+pub fn MethodDescriptorProto.encoded_len(msg: MethodDescriptorProto) -> u64 {
+    let n: u64 = 0
+    if msg.name.len() != 0 { n += 1u64 + proto.size_varint(msg.name.len()) + msg.name.len() }
+    if msg.options is .Some(v) { let _s = MethodOptions.encoded_len(v); n += 1u64 + proto.size_varint(_s) + _s }
+    n + msg.unknown.len()
+}
+
+pub fn MethodDescriptorProto.write(msg: MethodDescriptorProto, mut w: proto.Writer) {
+    w.string(1, msg.name)
+    if msg.options is .Some(v) { w.write_message_header(4, MethodOptions.encoded_len(v)); MethodOptions.write(v, mut w) }
+    w.unknown_fields(msg.unknown)
+}
+
+pub fn MethodDescriptorProto.encode(msg: MethodDescriptorProto) -> std.Vec<u8> {
+    let w = proto.Writer.with_capacity(MethodDescriptorProto.encoded_len(msg))
+    MethodDescriptorProto.write(msg, mut w)
+    w.finish()
+}
+
+pub fn MethodDescriptorProto.decode(data: [u8], opts: proto.Options) -> MethodDescriptorProto fails { proto.Error } {
+    let msg = MethodDescriptorProto {}
+    let r = proto.Reader.new(data, opts)?
+    MethodDescriptorProto.merge_reader(move msg, mut r, data)?
+}
+
+pub fn MethodDescriptorProto.merge_reader(move msg: MethodDescriptorProto, mut r: proto.Reader, data: [u8]) -> MethodDescriptorProto fails { proto.Error } {
+    let out: MethodDescriptorProto = msg
+    while r.next(data)? is .Some(f) {
+        match f.number() {
+            1 => out.name = r.string(data, f)?,
+            4 =>
+                {
+                    let sub = r.child(data, f)?
+                    match out.options {
+                        .Some(base) => {
+                            let merged = MethodOptions.merge_reader(move base, mut sub, data)?
+                            out.options = .Some(merged)
+                        },
+                        .None => {
+                            let fresh = MethodOptions {}
+                            let merged = MethodOptions.merge_reader(move fresh, mut sub, data)?
+                            out.options = .Some(merged)
+                        },
+                    }
+                },
+            _ => r.keep_unknown(data, f, mut out.unknown)?,
+        }
+    }
+    out
+}
+
+@derive(Eq, Show, std.Default)
+pub struct MethodOptions {
+    pub idempotency_level: i32 = 0,
+    pub unknown: proto.UnknownFields = proto.UnknownFields.empty(),
+}
+
+pub fn MethodOptions.encoded_len(msg: MethodOptions) -> u64 {
+    let n: u64 = 0
+    if msg.idempotency_level != 0 { n += 2u64 + proto.size_i32(msg.idempotency_level) }
+    n + msg.unknown.len()
+}
+
+pub fn MethodOptions.write(msg: MethodOptions, mut w: proto.Writer) {
+    w.int32(34, msg.idempotency_level)
+    w.unknown_fields(msg.unknown)
+}
+
+pub fn MethodOptions.encode(msg: MethodOptions) -> std.Vec<u8> {
+    let w = proto.Writer.with_capacity(MethodOptions.encoded_len(msg))
+    MethodOptions.write(msg, mut w)
+    w.finish()
+}
+
+pub fn MethodOptions.decode(data: [u8], opts: proto.Options) -> MethodOptions fails { proto.Error } {
+    let msg = MethodOptions {}
+    let r = proto.Reader.new(data, opts)?
+    MethodOptions.merge_reader(move msg, mut r, data)?
+}
+
+pub fn MethodOptions.merge_reader(move msg: MethodOptions, mut r: proto.Reader, data: [u8]) -> MethodOptions fails { proto.Error } {
+    let out: MethodOptions = msg
+    while r.next(data)? is .Some(f) {
+        match f.number() {
+            34 => out.idempotency_level = r.int32(data, f)?,
             _ => r.keep_unknown(data, f, mut out.unknown)?,
         }
     }

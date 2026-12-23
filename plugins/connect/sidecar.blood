@@ -26,11 +26,14 @@ priv struct ConnectMethod {
     messages: str,
     client_streaming: bool,
     server_streaming: bool,
+    /// Whether the schema says that it has no side effects, so that a GET may call it. The protocol allows that only
+    /// when both sides send one message.
+    takes_get: bool,
     /// What the names of the method's own types start with.
     type_prefix: str,
 }
 
-priv fn method(names: std.Map<str, str>, tables: JsonTables, svc: proto.gen.Service, m: proto.gen.Method) -> ConnectMethod {
+priv fn method(names: std.Map<str, str>, tables: JsonTables, without_side_effects: Set<str>, svc: proto.gen.Service, m: proto.gen.Method) -> ConnectMethod {
     let t: str = tables.prefix
     let rows: str = "messages: ${t}_MESSAGES, fields: ${t}_FIELDS, enums: ${t}_ENUMS, values: ${t}_VALUES"
     let input: u32 = tables.messages.lookup_str(m.input) ?? 0
@@ -43,6 +46,7 @@ priv fn method(names: std.Map<str, str>, tables: JsonTables, svc: proto.gen.Serv
         messages: "connectrpc.Messages { schema: connectrpc.json.Schema { ${rows} }, input: ${input}, output: ${output} }",
         client_streaming: m.client_streaming,
         server_streaming: m.server_streaming,
+        takes_get: !m.client_streaming && !m.server_streaming && without_side_effects.contains_str("${svc.full_name}/${m.name}"),
         type_prefix: type_prefix(svc, m),
     }
 }
@@ -202,10 +206,16 @@ priv fn emit_server(mut out: str, l: Locals, svc: proto.gen.Service, methods: [C
     line(mut out, "")
     line(mut out, "/// Adds `${svc.full_name}`'s routes, numbered from `first_id`, and returns the next free id.")
     line(mut out, "pub fn add_${snake}_routes(mut ${l.b}: http.RouterBuilder, ${l.first_id}: u32) -> u32 fails { http.RouteConflict } {")
-    for i in 0..methods.len() {
-        line(mut out, "    ${l.b}.add_with_plan(.Post, \"/${methods[i].procedure}\", ${l.first_id} + ${i}, .Worker {})?")
+    let routes: u64 = 0
+    for m in methods {
+        let verbs: Vec<str> = [".Post"]
+        if m.takes_get { verbs.push(".Get") }
+        for verb in verbs {
+            line(mut out, "    ${l.b}.add_with_plan(${verb}, \"/${m.procedure}\", ${l.first_id} + ${routes}, .Worker {})?")
+            routes += 1
+        }
     }
-    line(mut out, "    ${l.first_id} + ${methods.len()}")
+    line(mut out, "    ${l.first_id} + ${routes}")
     line(mut out, "}")
     line(mut out, "")
     let live = has_server_streaming(methods)
@@ -235,7 +245,7 @@ priv fn emit_server(mut out: str, l: Locals, svc: proto.gen.Service, methods: [C
         line(mut out, "        let ${l.messages} = ${m.messages}")
         let answer: str = "answer_${snake}_${m.name}"
         if is_unary(m) {
-            line(mut out, "        return .Some(connectrpc.serve_method(${l.req}, ${l.options}, ${l.messages}, { ${l.call}, ${l.body} => try ${answer}(mut ${l.call}, ${l.body}) }))")
+            line(mut out, "        return .Some(connectrpc.serve_method(${l.req}, ${l.options}, ${l.messages}, ${side_effects(m)}, { ${l.call}, ${l.body} => try ${answer}(mut ${l.call}, ${l.body}) }))")
         } else {
             let requests: str = if m.client_streaming { ".Many" } else { ".One" }
             let serve: str = if m.server_streaming { "serve_live_stream(${l.req}, mut ${l.live}" } else { "serve_stream(${l.req}" }
@@ -250,6 +260,8 @@ priv fn emit_server(mut out: str, l: Locals, svc: proto.gen.Service, methods: [C
         if is_unary(m) { emit_unary_answer(mut out, l, snake, name, m) } else { emit_stream_answer(mut out, l, snake, name, m) }
     }
 }
+
+priv fn side_effects(m: ConnectMethod) -> str { if m.takes_get { ".Never" } else { ".Possible" } }
 
 priv fn has_server_streaming(methods: [ConnectMethod]) -> bool {
     for m in methods { if m.server_streaming { return true } }
@@ -324,7 +336,8 @@ priv fn emit_client(mut out: str, l: Locals, svc: proto.gen.Service, methods: [C
             line(mut out, "    let ${l.encoded}: std.Vec<std.Vec<u8>> = []")
             line(mut out, "    for ${l.request} in ${l.requests} { ${l.encoded}.push(${m.input}.encode(${l.request})) }")
         }
-        let arguments: str = "${l.client}.base_url, \"${m.procedure}\", ${l.messages}, ${encoded}, ${l.options}"
+        let effects: str = if is_unary(m) { ", ${side_effects(m)}" } else { "" }
+        let arguments: str = "${l.client}.base_url, \"${m.procedure}\", ${l.messages}${effects}, ${encoded}, ${l.options}"
         if m.server_streaming {
             line(mut out, "    ${stream} { replies: connectrpc.open_stream(${arguments})? }")
         } else {
@@ -353,10 +366,10 @@ priv fn emit_reply_stream(mut out: str, l: Locals, stream: str, m: ConnectMethod
     line(mut out, "")
 }
 
-priv fn sidecar(schema: proto.gen.Schema, renamed: protoc_gen.Renamed, file: proto.gen.FileModel) -> str fails { protoc_gen.Refusal } {
+priv fn sidecar(request: protoc_gen.Request, file: proto.gen.FileModel) -> str fails { protoc_gen.Refusal } {
     check_names(file)?
-    let names = message_names(schema)
-    let l = locals_for(schema, file)
+    let names = message_names(request.schema)
+    let l = locals_for(request.schema, file)
     let out: str = ""
     line(mut out, protoc_gen.header(PLUGIN, file.path))
     line(mut out, "")
@@ -364,10 +377,10 @@ priv fn sidecar(schema: proto.gen.Schema, renamed: protoc_gen.Renamed, file: pro
     line(mut out, "namespace ${namespace_name};")
     let tables: Option<JsonTables> = .None
     for svc in file.services {
-        if tables is .None && !svc.methods.is_empty() { tables = .Some(emit_json_tables(mut out, schema, renamed, file, svc)) }
+        if tables is .None && !svc.methods.is_empty() { tables = .Some(emit_json_tables(mut out, request.schema, request.renamed, file, svc)) }
         let methods: Vec<ConnectMethod> = []
         for m in svc.methods {
-            if tables is .Some(t) { methods.push(method(names, t, svc, m)) }
+            if tables is .Some(t) { methods.push(method(names, t, request.without_side_effects, svc, m)) }
         }
         line(mut out, "")
         if methods.is_empty() {
