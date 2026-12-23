@@ -1,0 +1,306 @@
+/// A server that sends each message as it is made, called over real sockets.
+namespace example
+
+/// What a pet's id asks of `Kennel.watch_pets`.
+priv const TWO_PETS: i64 = 1
+priv const PETS_FOREVER: i64 = 2
+priv const ONE_HUGE_PET: i64 = 3
+priv const HUGE_PETS_FOREVER: i64 = 4
+priv const NO_PETS: i64 = 5
+
+/// More than the HTTP server lets a stream queue at once.
+priv const HUGE: u64 = 1_000_000
+
+/// The most a stream may hold when it isn't sent live, which these are.
+priv const BUFFERED: u64 = 10_000
+
+/// `count` goes up for every `get_pet`, and for every stream whose client left.
+priv layer Kennel(count: std.sync.Shared<std.sync.Atomic<u64>>): pets.v1.connect.Pets needs { std.sys.Clock } {
+    /// Takes as many milliseconds as the pet's id.
+    fn get_pet(mut _call: connectrpc.ServerCall, request: pets.v1.GetPetRequest) -> pets.v1.Pet fails { connectrpc.Error } {
+        add_one(count)
+        std.sys.Clock.sleep(std.time.millis(request.pet_id))
+        pets.v1.Pet { pet_id: request.pet_id, name: "Rex" }
+    }
+
+    fn r#match(mut _call: connectrpc.ServerCall, _request: pets.v1.MatchRequest) -> pets.v1.GetPetRequest fails { connectrpc.Error } {
+        pets.v1.GetPetRequest { pet_id: 7 }
+    }
+
+    fn watch_pets(mut call: connectrpc.ServerCall, request: pets.v1.GetPetRequest, mut out: pets.v1.connect.PetsWatchPetsSender) fails { connectrpc.Error } {
+        call.response_headers.append("x-kennel", "1") ?? ()
+        call.response_trailers.append("x-cost", "1") ?? ()
+        if request.pet_id == NO_PETS { fail connectrpc.Error.new(.NotFound, "no pets") }
+        if request.pet_id == ONE_HUGE_PET { return out.send(call, pets.v1.Pet { name: "x".repeat(HUGE) })? }
+        if request.pet_id == TWO_PETS {
+            out.send(call, pets.v1.Pet { name: "Rex" })?
+            std.sys.Clock.sleep(std.time.millis(200))
+            out.send(call, pets.v1.Pet { name: "Tom" })?
+            std.sys.Clock.sleep(std.time.millis(200))
+            fail connectrpc.Error.new(.ResourceExhausted, "no more pets")
+        }
+        let name = if request.pet_id == HUGE_PETS_FOREVER { "x".repeat(HUGE) } else { "Rex" }
+        while true {
+            let sent: std.Result<(), connectrpc.Error> = try out.send(call, pets.v1.Pet { name: name.clone() })
+            if sent is .Err(e) {
+                if e.code == .Canceled { add_one(count) }
+                fail e
+            }
+            std.sys.Clock.sleep(std.time.millis(1))
+        }
+    }
+}
+
+priv layer LiveSite: connectrpc.LiveApp needs { pets.v1.connect.Pets, pets.v1.connect.Shop, std.sys.Clock } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        let next = pets.v1.connect.add_pets_routes(mut b, 0)?
+        let last = pets.v1.connect.add_shop_routes(mut b, next)?
+        b.add(.Get, "/health", last)?
+    }
+
+    fn handle(mut req: http.Request, mut live: connectrpc.Live) -> http.Response {
+        if req.route_pattern() == .Some("/health") { return http.Response.text(200, "ok") }
+        if pets.v1.connect.stream_pets(req, mut live, connectrpc.ServerOptions { max_stream_bytes: BUFFERED }) is .Some(res) { return res }
+        pets.v1.connect.serve_shop(req) ?? http.Response.status(404)
+    }
+}
+
+priv fn add_one(count: std.sync.Shared<std.sync.Atomic<u64>>) {
+    std.sync.Shared.with<std.sync.Atomic<u64>, ()>(count, |n: std.sync.Atomic<u64>| { let _ = n.fetch_add(1, .AcqRel) })
+}
+
+priv fn read(count: std.sync.Shared<std.sync.Atomic<u64>>) -> u64 {
+    std.sync.Shared.with<std.sync.Atomic<u64>, u64>(count, |n: std.sync.Atomic<u64>| -> u64 { n.load(.Acquire) })
+}
+
+/// Waits until `count` is `want`, for at most two seconds.
+priv fn reaches(count: std.sync.Shared<std.sync.Atomic<u64>>, want: u64) -> bool needs { std.sys.Clock } {
+    for _ in 0..400 {
+        if read(count) == want { return true }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+    false
+}
+
+priv fn serve(move server: http.BoundServer, handle: http.ServerHandle, options: connectrpc.LiveOptions, count: std.sync.Shared<std.sync.Atomic<u64>>) -> bool needs {
+    std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock,
+} {
+    try {
+        provide { Kennel(count), Till, LiveSite } { connectrpc.serve_live(server, handle, options)? }
+        true
+    } catch { _ => false }
+}
+
+/// Something for clients to do. Each says what it saw, which the test compares.
+@derive(Copy)
+priv enum Visit { WatchTwo, WatchNone, WatchHuge, CallDuringSlowCall, LeaveEarly, NeverRead, Crowd, OtherRoutes }
+
+priv fn visit(what: Visit, url: str, handle: http.ServerHandle, count: std.sync.Shared<std.sync.Atomic<u64>>) -> std.Vec<str> needs {
+    http.Client, std.tasks.Tasks, std.sys.Clock,
+} fails { connectrpc.CallFailure } {
+    match what {
+        .WatchTwo => watch(url, TWO_PETS)?,
+        .WatchNone => watch(url, NO_PETS)?,
+        .WatchHuge => watch(url, ONE_HUGE_PET)?,
+        .CallDuringSlowCall => call_during_slow_call(url, count)?,
+        .LeaveEarly => leave_early(url, count)?,
+        .NeverRead => never_read(url, handle, count)?,
+        .Crowd => crowd(url, count)?,
+        .OtherRoutes => other_routes(url),
+    }
+}
+
+/// What clients saw of a live server. The last line says whether the server then stopped as it should.
+priv fn seen(what: Visit, count: std.sync.Shared<std.sync.Atomic<u64>>, options: connectrpc.LiveOptions = connectrpc.LiveOptions {}) -> std.Vec<str> needs {
+    http.Client, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock,
+} fails { std.sys.IoError } {
+    let (server, handle) = http.BoundServer.bind(http.ServerConfig { drain_ms: 100 })?
+    defer handle.release()
+    let url = "http://127.0.0.1:${server.port()}"
+    scope {
+        let clients = fork {
+            let lines: std.Vec<str> = try { visit(what, url, handle, count)? } catch { e => ["failed: ${e.error.message}"] }
+            handle.shutdown()
+            lines
+        }
+        let stopped = serve(server, handle, options, count)
+        let lines = std.tasks.Task.join_ok<std.Vec<str>>(move clients)
+        lines.push(if stopped { "stopped" } else { "server failed" })
+        lines
+    }
+}
+
+priv fn open(url: str, pet_id: i64) -> pets.v1.connect.PetsWatchPetsStream needs { http.Client } fails { connectrpc.CallFailure } {
+    pets.v1.connect.PetsClient { base_url: url.clone() }.watch_pets(pets.v1.GetPetRequest { pet_id }, connectrpc.CallOptions { timeout_ms: .Some(5_000) })?
+}
+
+/// Reads a whole stream, noting any wait of 100 ms.
+priv fn watch(url: str, pet_id: i64) -> std.Vec<str> needs { http.Client, std.sys.Clock } fails { connectrpc.CallFailure } {
+    let stream = open(url, pet_id)?
+    defer stream.close()
+    let lines: std.Vec<str> = ["x-kennel: ${stream.replies.headers.get("x-kennel") ?? "missing"}"]
+    let reading = true
+    while reading {
+        let start = std.sys.Clock.now()
+        let next: std.Result<std.Option<pets.v1.Pet>, connectrpc.CallFailure> = try stream.next()
+        if elapsed_ms(start) >= 100 { lines.push("a wait") }
+        match next {
+            .Ok(.Some(pet)) => lines.push(if pet.name.len() > 10 { "${pet.name.len()} bytes" } else { pet.name.clone() }),
+            .Ok(.None) => {
+                lines.push("the end")
+                reading = false
+            },
+            .Err(e) => {
+                lines.push("${e.error.message}, x-cost: ${e.trailers.get("x-cost") ?? "missing"}")
+                reading = false
+            },
+        }
+    }
+    lines
+}
+
+/// The message of a failed `get_pet`, or the name it returned.
+priv fn get_slowly(url: str, ms: i64, timeout_ms: std.Option<u64>) -> str needs { http.Client } {
+    let client = pets.v1.connect.PetsClient { base_url: url.clone() }
+    let result: std.Result<connectrpc.Reply<pets.v1.Pet>, connectrpc.CallFailure> = try client.get_pet(pets.v1.GetPetRequest { pet_id: ms }, connectrpc.CallOptions { timeout_ms })
+    match result {
+        .Ok(reply) => reply.message.name.clone(),
+        .Err(e) => e.error.code.wire_name().clone(),
+    }
+}
+
+priv fn call_during_slow_call(url: str, count: std.sync.Shared<std.sync.Atomic<u64>>) -> std.Vec<str> needs {
+    http.Client, std.tasks.Tasks, std.sys.Clock,
+} fails { connectrpc.CallFailure } {
+    let lines: std.Vec<str> = []
+    scope {
+        let slow = fork { get_slowly(url, 600, .None) }
+        lines.push("slow call runs: ${reaches(count, 1)}")
+        let start = std.sys.Clock.now()
+        let price: std.Result<connectrpc.Reply<money.Price>, connectrpc.CallFailure> = try pets.v1.connect.ShopClient { base_url: url.clone() }.price_of(pets.v1.Pet { pet_id: 3 })
+        lines.push(match price { .Ok(p) => "${p.message.cents} cents", .Err(e) => e.error.message.clone() })
+        lines.push("at once: ${elapsed_ms(start) < 400}")
+        lines.push(std.tasks.Task.join_ok<str>(move slow))
+    }
+    lines
+}
+
+/// Leaves a stream that is being read, then one whose handler waits for the client.
+priv fn leave_early(url: str, count: std.sync.Shared<std.sync.Atomic<u64>>) -> std.Vec<str> needs { http.Client, std.sys.Clock } fails { connectrpc.CallFailure } {
+    let lines: std.Vec<str> = []
+    let left: u64 = 0
+    for pet_id in [PETS_FOREVER, HUGE_PETS_FOREVER] {
+        let stream = open(url, pet_id)?
+        let first: std.Result<std.Option<pets.v1.Pet>, connectrpc.CallFailure> = try stream.next()
+        lines.push("a pet: ${first is .Ok(.Some(_))}, stopped: ${read(count) - left}")
+        stream.close()
+        left += 1
+        lines.push("stopped: ${reaches(count, left)}")
+    }
+    lines
+}
+
+/// Stops the server while a handler waits for a client that never reads.
+priv fn never_read(url: str, handle: http.ServerHandle, count: std.sync.Shared<std.sync.Atomic<u64>>) -> std.Vec<str> needs { http.Client, std.sys.Clock } fails { connectrpc.CallFailure } {
+    let stream = open(url, HUGE_PETS_FOREVER)?
+    std.sys.Clock.sleep(std.time.millis(100))
+    let lines: std.Vec<str> = ["stopped: ${read(count)}"]
+    handle.shutdown()
+    lines.push("stopped: ${reaches(count, 1)}")
+    stream.close()
+    lines
+}
+
+/// Calls a server whose one worker has a stream to send, and room for one call to wait.
+priv fn crowd(url: str, count: std.sync.Shared<std.sync.Atomic<u64>>) -> std.Vec<str> needs { http.Client, std.tasks.Tasks, std.sys.Clock } fails { connectrpc.CallFailure } {
+    let stream = open(url, PETS_FOREVER)?
+    let lines: std.Vec<str> = []
+    scope {
+        let waiting = fork { get_slowly(url, 1, .Some(200)) }
+        std.sys.Clock.sleep(std.time.millis(50))
+        lines.push(get_slowly(url, 1, .Some(1_000)))
+        lines.push(std.tasks.Task.join_ok<str>(move waiting))
+    }
+    stream.close()
+    lines.push("stopped: ${reaches(count, 1)}")
+    lines.push(get_slowly(url, 1, .Some(1_000)))
+    lines
+}
+
+priv fn other_routes(url: str) -> std.Vec<str> needs { http.Client } {
+    let lines: std.Vec<str> = []
+    for path in ["/health", "/nothing", "/pets.v1.Pets/GetPet"] {
+        let got: std.Result<http.ClientResponse, http.ClientError> = try http.Client.get("${url}${path}")
+        lines.push(match got { .Ok(res) => "${res.status}", .Err(_) => "failed" })
+    }
+    lines
+}
+
+priv fn elapsed_ms(from: u64) -> u64 needs { std.sys.Clock } { (std.sys.Clock.now() - from) / 1_000_000 }
+
+priv const LOCAL: http.ClientReactorConfig = http.ClientReactorConfig { allow_http: true, allow_private_ips: true }
+
+test "a live stream sends its headers and each message at once, then its error and trailers" {
+    provide { std.sys.Host, http.DnsLookup, std.tasks.PoolTasks, http.Client.Reactor(LOCAL) } {
+        let count = std.sync.Shared.new_atomic<u64>(0)
+        defer count.release_atomic()
+        assert seen(.WatchTwo, count)? == ["x-kennel: 1", "Rex", "a wait", "Tom", "a wait", "no more pets, x-cost: 1", "stopped"]
+    }
+}
+
+test "a live stream may fail before its first message" {
+    provide { std.sys.Host, http.DnsLookup, std.tasks.PoolTasks, http.Client.Reactor(LOCAL) } {
+        let count = std.sync.Shared.new_atomic<u64>(0)
+        defer count.release_atomic()
+        assert seen(.WatchNone, count)? == ["x-kennel: 1", "no pets, x-cost: 1", "stopped"]
+    }
+}
+
+test "a live message may be larger than the HTTP server's queue" {
+    provide { std.sys.Host, http.DnsLookup, std.tasks.PoolTasks, http.Client.Reactor(LOCAL) } {
+        let count = std.sync.Shared.new_atomic<u64>(0)
+        defer count.release_atomic()
+        assert seen(.WatchHuge, count)? == ["x-kennel: 1", "1000000 bytes", "the end", "stopped"]
+    }
+}
+
+test "a slow call doesn't hold up the others, whichever service they are for" {
+    provide { std.sys.Host, http.DnsLookup, std.tasks.PoolTasks, http.Client.Reactor(LOCAL) } {
+        let count = std.sync.Shared.new_atomic<u64>(0)
+        defer count.release_atomic()
+        assert seen(.CallDuringSlowCall, count, connectrpc.LiveOptions { workers: 2 })? == ["slow call runs: true", "300 cents", "at once: true", "Rex", "stopped"]
+    }
+}
+
+test "a handler hears that its client left" {
+    provide { std.sys.Host, http.DnsLookup, std.tasks.PoolTasks, http.Client.Reactor(LOCAL) } {
+        let count = std.sync.Shared.new_atomic<u64>(0)
+        defer count.release_atomic()
+        assert seen(.LeaveEarly, count)? == ["a pet: true, stopped: 0", "stopped: true", "a pet: true, stopped: 0", "stopped: true", "stopped"]
+    }
+}
+
+test "a server stops although a stream's client isn't reading" {
+    provide { std.sys.Host, http.DnsLookup, std.tasks.PoolTasks, http.Client.Reactor(LOCAL) } {
+        let count = std.sync.Shared.new_atomic<u64>(0)
+        defer count.release_atomic()
+        assert seen(.NeverRead, count)? == ["stopped: 0", "stopped: true", "stopped"]
+    }
+}
+
+test "calls wait for a worker, up to a limit, and not once their client has left" {
+    provide { std.sys.Host, http.DnsLookup, std.tasks.PoolTasks, http.Client.Reactor(LOCAL) } {
+        let count = std.sync.Shared.new_atomic<u64>(0)
+        defer count.release_atomic()
+        assert seen(.Crowd, count, connectrpc.LiveOptions { workers: 1, waiting: 1 })? == ["unavailable", "deadline_exceeded", "stopped: true", "Rex", "stopped"]
+        assert read(count) == 2
+    }
+}
+
+test "a live server has routes of its own, and answers what matches none" {
+    provide { std.sys.Host, http.DnsLookup, std.tasks.PoolTasks, http.Client.Reactor(LOCAL) } {
+        let count = std.sync.Shared.new_atomic<u64>(0)
+        defer count.release_atomic()
+        assert seen(.OtherRoutes, count)? == ["200", "404", "405", "stopped"]
+    }
+}

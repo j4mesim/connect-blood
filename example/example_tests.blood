@@ -14,7 +14,7 @@ priv layer Shelter: pets.v1.connect.Pets {
 
     fn watch_pets(mut call: connectrpc.ServerCall, request: pets.v1.GetPetRequest, mut out: pets.v1.connect.PetsWatchPetsSender) fails { connectrpc.Error } {
         call.response_trailers.append("x-cost", "1") ?? ()
-        for name in ["Rex", "Tom"] { out.send(pets.v1.Pet { pet_id: request.pet_id, name: name.clone() })? }
+        for name in ["Rex", "Tom"] { out.send(call, pets.v1.Pet { pet_id: request.pet_id, name: name.clone() })? }
         if request.pet_id == 0 { fail connectrpc.Error.new(.NotFound, "no such pet") }
     }
 }

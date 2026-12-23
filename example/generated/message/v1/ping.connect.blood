@@ -20,13 +20,13 @@ priv const PINGER_JSON_VALUES: [connectrpc.json.EnumValue; 0] = [
 
 /// The server side of `message.v1.Pinger`: provide a layer of it, and answer its routes with
 /// [[serve_pinger]].
-pub service Pinger {
+pub shareable service Pinger {
     fn watch(mut call: connectrpc.ServerCall, request: message.v1.Ping, mut out: PingerWatchSender) fails { connectrpc.Error }
 }
 
 /// Adds `message.v1.Pinger`'s routes, numbered from `first_id`, and returns the next free id.
 pub fn add_pinger_routes(mut b: http.RouterBuilder, first_id: u32) -> u32 fails { http.RouteConflict } {
-    b.add(.Post, "/message.v1.Pinger/Watch", first_id + 0)?
+    b.add_with_plan(.Post, "/message.v1.Pinger/Watch", first_id + 0, .Worker {})?
     first_id + 1
 }
 
@@ -36,10 +36,22 @@ pub fn serve_pinger(
     req: http.Request,
     options: connectrpc.ServerOptions = connectrpc.ServerOptions {},
 ) -> std.Option<http.Response> needs { Pinger, std.sys.Clock } {
+    let live = connectrpc.Live.buffered()
+    let reply = stream_pinger(req, mut live, options)
+    live.release()
+    reply
+}
+
+/// [[serve_pinger]] for a `connectrpc.LiveApp`: each message is sent as its handler makes it.
+pub fn stream_pinger(
+    req: http.Request,
+    mut live: connectrpc.Live,
+    options: connectrpc.ServerOptions = connectrpc.ServerOptions {},
+) -> std.Option<http.Response> needs { Pinger, std.sys.Clock } {
     let .Some(route) = req.route_pattern() else { return .None }
     if route.ends_with("/message.v1.Pinger/Watch") {
         let messages = connectrpc.Messages { schema: connectrpc.json.Schema { messages: PINGER_JSON_MESSAGES, fields: PINGER_JSON_FIELDS, enums: PINGER_JSON_ENUMS, values: PINGER_JSON_VALUES }, input: 0, output: 0 }
-        return .Some(connectrpc.serve_stream(req, options, messages, .One, { mut call, requests, move out => answer_pinger_watch(mut call, requests, move out) }))
+        return .Some(connectrpc.serve_live_stream(req, mut live, options, messages, .One, { mut call, requests, move out => answer_pinger_watch(mut call, requests, move out) }))
     }
     .None
 }
@@ -47,9 +59,9 @@ pub fn serve_pinger(
 /// Where `message.v1.Pinger/Watch` sends its answers.
 pub struct PingerWatchSender { priv out: connectrpc.Sender }
 
-pub fn PingerWatchSender.send(mut sender: PingerWatchSender, message_: message.v1.Ping) fails { connectrpc.Error } {
+pub fn PingerWatchSender.send(mut sender: PingerWatchSender, call: connectrpc.ServerCall, message_: message.v1.Ping) fails { connectrpc.Error } {
     let messages = connectrpc.Messages { schema: connectrpc.json.Schema { messages: PINGER_JSON_MESSAGES, fields: PINGER_JSON_FIELDS, enums: PINGER_JSON_ENUMS, values: PINGER_JSON_VALUES }, input: 0, output: 0 }
-    sender.out.send(messages, message.v1.Ping.encode(message_))?
+    sender.out.send(call, messages, message.v1.Ping.encode(message_))?
 }
 
 priv fn answer_pinger_watch(mut call: connectrpc.ServerCall, requests: [std.Vec<u8>], move out: connectrpc.Sender) -> (connectrpc.Sender, std.Result<(), connectrpc.Error>) needs { Pinger } {

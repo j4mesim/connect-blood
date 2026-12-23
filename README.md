@@ -7,7 +7,7 @@
 
 | Supported | Not yet |
 |---|---|
-| Unary and streaming calls, binary Protobuf and JSON, errors with details, headers and trailers, timeouts, size limits | Compression, GET requests, answering a stream piece by piece, both sides streaming at once |
+| Unary and streaming calls, binary Protobuf and JSON, errors with details, headers and trailers, timeouts, size limits | Compression, GET requests, both sides streaming at once |
 
 It works with Blood 0.0.19 and proto3 schemas.
 
@@ -41,7 +41,7 @@ plugins:
 
 ```blood
 deps: [
-    Dep { name: "connectrpc", source: .Git { url: "https://github.com/j4mesim/connect-blood", tag: "v0.2.0", path: "connectrpc" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    Dep { name: "connectrpc", source: .Git { url: "https://github.com/j4mesim/connect-blood", tag: "v0.3.0", path: "connectrpc" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     Dep { name: "proto", source: .Blood, caps: [] }
 ]
@@ -56,7 +56,7 @@ Then run `blood pkg lock`. [`example/`](example) is a complete package.
 
 ## Server
 
-Each service in the schema is a Blood `service` to write a layer of. The layer declares what its methods need, such as a database.
+Each service in the schema is a Blood `service` to write a layer of. The layer declares what its methods need, such as a database. Calls may run side by side, so what the layer holds must be shareable, which the compiler checks.
 
 ```blood
 layer Shelter: pets.v1.connect.Pets {
@@ -81,18 +81,50 @@ layer Site: http.App needs { pets.v1.connect.Pets, std.sys.Clock } {
 `add_pets_routes` returns the next free route id, for the next service or your own routes. `serve_pets` returns `None` for a request to anything else.
 
 - **Metadata.** Read `call.request_headers`; write `call.response_headers` and `call.response_trailers`. Both are sent whether the handler returns or fails.
-- **Timeouts.** A handler runs to completion on the server's thread. If the client's timeout has passed by then, the client gets `deadline_exceeded` instead of the result. Between slow steps, `call.check_deadline()?` stops early.
-- **Size limit.** `max_request_bytes` (4 MiB) limits each request message and answers `resource_exhausted`. `http.Config.max_body` (1 MiB by default) applies first to the whole request body and answers a plain 413, so raise it above `max_request_bytes`, and above the whole stream for a method that takes many messages. A streaming answer is held up to `max_stream_bytes` (64 MiB), so the client must also read it within `http.Config.write_ms` (30 s by default).
+- **Timeouts.** A handler runs to completion. If the client's timeout has passed by then, the client gets `deadline_exceeded` instead of the result. Between slow steps, `call.check_deadline()?` stops early.
+- **Size limit.** `max_request_bytes` (4 MiB) limits each request message and answers `resource_exhausted`. `http.Config.max_body` (1 MiB by default) applies first to the whole request body and answers a plain 413, so raise it above `max_request_bytes`, and above the whole stream for a method that takes many messages. An `http.App` holds a streaming answer up to `max_stream_bytes` (64 MiB), so the client must also read it within `http.Config.write_ms` (30 s by default).
 - **Streaming.** A method that answers with a stream gets a sender instead of returning a message, and one that takes a stream gets every request message in a slice:
 
   ```blood
   fn watch_pets(mut call: connectrpc.ServerCall, request: pets.v1.GetPetRequest, mut out: pets.v1.connect.PetsWatchPetsSender) fails { connectrpc.Error } {
-      for name in ["Rex", "Tom"] { out.send(pets.v1.Pet { pet_id: request.pet_id, name: name.clone() })? }
+      for name in ["Rex", "Tom"] { out.send(call, pets.v1.Pet { pet_id: request.pet_id, name: name.clone() })? }
   }
   ```
 
-  The request arrives in full before the handler runs, and the client gets every answer when the handler returns. `max_stream_bytes` (64 MiB) limits what is held until then. A failure is sent after the messages that came before it.
+  The request arrives in full before the handler runs. Under an `http.App` the client gets every answer when the handler returns; the next section sends each one at once. A failure is sent after the messages that came before it.
 - **JSON.** Every server answers `application/json` requests in JSON. Fields and enum names the schema doesn't have are ignored.
+
+### Send streams as they are made
+
+An `http.App` answers one call at a time and sends an answer when its handler returns. `connectrpc.serve_live` runs each call on a worker and sends each streamed message as the handler sends it. It serves a `connectrpc.LiveApp`, which is an `http.App` whose `handle` also gets the way to the client:
+
+```blood
+layer LiveSite: connectrpc.LiveApp needs { pets.v1.connect.Pets, std.sys.Clock } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        let _ = pets.v1.connect.add_pets_routes(mut b, 0)?
+    }
+
+    fn handle(mut req: http.Request, mut live: connectrpc.Live) -> http.Response {
+        pets.v1.connect.stream_pets(req, mut live) ?? http.Response.status(404)
+    }
+}
+
+let (server, handle) = http.BoundServer.bind(http.ServerConfig { port: 8080 })?
+defer handle.release()
+provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { Shelter, LiveSite } { connectrpc.serve_live(server, handle)? }
+}
+```
+
+- **Handlers** are the same ones. They run side by side, and may block.
+- **Response headers** go out with the first message. Set them before it; later ones are lost.
+- **A client that reads slowly** makes `out.send` wait. Once the client has gone, `out.send` fails `canceled`, so pass that on with `?`.
+- **Workers.** An open stream keeps its worker. `LiveOptions` sets how many calls run at once (`workers`, 16, and at most `http.WorkerPool.max_workers()`) and how many wait for a worker (`waiting`, 64); any more get a plain 503, which clients read as `unavailable`.
+- **Your own routes** run on the thread that serves every connection. Register one that may block with `b.add_with_plan(…, .Worker {})`.
+- **Stopping.** `handle.shutdown()` makes `serve_live` return once every handler has.
+- **TLS** needs a proxy in front.
+
+A service with no method that answers with a stream has no `stream_` function: call its `serve_` function.
 
 ## Client
 

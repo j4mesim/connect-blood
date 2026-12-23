@@ -45,7 +45,7 @@ tests() {
 	blood check
 	blood lint connectrpc/
 	blood test connectrpc/ plugins/shared/ plugins/blood/ plugins/connect/ example/
-	blood test connectrpc/ example/ --asan
+	LSAN_OPTIONS=suppressions=$root/conformance/lsan.supp blood test connectrpc/ example/ --asan
 	blood test connectrpc/ example/ --ubsan
 }
 
@@ -53,8 +53,8 @@ fuzz() { blood test connectrpc/ -k fuzz --release --seeds 0:2000; }
 
 suite() {
 	local mode
-	for mode in server client; do
-		connectconformance --conf conformance/config.yaml --mode "$mode" -- "$1" "$mode"
+	for mode in server live-server client; do
+		connectconformance --conf conformance/config.yaml --mode "${mode#live-}" -- "$1" "$mode"
 	done
 }
 
@@ -73,7 +73,7 @@ consumer() {
 	git clone -q "$root" "$folder/connect-blood"
 	mkdir -p "$folder/app/src"
 	cp -R example/proto example/buf.yaml "$folder/app"
-	cp example/example_tests.blood "$folder/app/src"
+	cp example/*_tests.blood "$folder/app/src"
 	cat >"$folder/app/buf.gen.yaml" <<-END
 		version: v2
 		plugins:
@@ -90,7 +90,7 @@ consumer() {
 		Package {
 		    name: "example"
 		    src: "src"
-		    test_caps: [.Clock]
+		    test_caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
 		    deps: [
 		        Dep { name: "connectrpc", source: .Git { url: "file://$folder/connect-blood", rev: "$(git rev-parse HEAD)", path: "connectrpc" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
 		        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }

@@ -1,7 +1,7 @@
 /// Bugs in `protoc-gen-connect-blood`. See [[Mutant]].
 namespace mutants
 
-priv const PLUGIN_MUTANTS: [Mutant; 20] = [
+priv const PLUGIN_MUTANTS: [Mutant; 22] = [
     Mutant { bug: "ignores an option it doesn't know", dir: "plugins/shared", file: "run", from: "if !parameter.is_empty() {", to: "if false {" },
     Mutant { bug: "refuses `optional` fields", dir: "plugins/shared", file: "run", from: "let supported_features = FEATURE_PROTO3_OPTIONAL", to: "let supported_features: u64 = 0" },
     Mutant { bug: "writes a sidecar for a file without services", dir: "plugins/connect", file: "main", from: "if source.services.is_empty() { continue }", to: "" },
@@ -22,4 +22,6 @@ priv const PLUGIN_MUTANTS: [Mutant; 20] = [
     Mutant { bug: "opens a stream for a call that answers once", dir: "plugins/connect", file: "sidecar", from: "if m.client_streaming { \"call_client_stream\" } else { \"call_method\" }", to: "\"call_method\"" },
     Mutant { bug: "lets a local shadow a package name", dir: "plugins/connect", file: "sidecar", from: "while roots.contains_str(name.clone()) { name.push(\"_\") }", to: "while false { name.push(\"_\") }" },
     Mutant { bug: "does not refuse generated names that collide", dir: "plugins/connect", file: "sidecar", from: "        fail protoc_gen.Refusal { why: \"generated name \\\"$${name}\\\" for $${owner} clashes with $${other}; rename one in the schema\" }\n", to: "        let _ = other\n" },
+    Mutant { bug: "keeps calls off the workers", dir: "plugins/connect", file: "sidecar", from: ", .Worker {})?", to: ", .Buffer {})?" },
+    Mutant { bug: "sends a single answer as a live stream", dir: "plugins/connect", file: "sidecar", from: "if m.server_streaming { \"serve_live_stream(", to: "if true { \"serve_live_stream(" },
 ]

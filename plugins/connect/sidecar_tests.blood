@@ -54,8 +54,8 @@ test "a sidecar has its own namespace and uses full type names" {
     has(c, "    fn get_url(mut call: connectrpc.ServerCall, request: sample.v1.Req) -> other.Resp fails { connectrpc.Error }\n")
     has(c, "    fn r#match(mut call: connectrpc.ServerCall, request: sample.v1.SampleClient)")
     has(c, "pub fn SampleClient.r#match(\n")
-    has(c, "b.add(.Post, \"/sample.v1.Sample/GetURL\", first_id + 1)?\n    b.add(.Post, \"/sample.v1.Sample/Match\", first_id + 2)?\n")
-    has(c, "    b.add(.Post, \"/sample.v1.Sample/fill\", first_id + 4)?\n    first_id + 5\n")
+    has(c, "b.add_with_plan(.Post, \"/sample.v1.Sample/GetURL\", first_id + 1, .Worker {})?\n    b.add_with_plan(.Post, \"/sample.v1.Sample/Match\", first_id + 2, .Worker {})?\n")
+    has(c, "    b.add_with_plan(.Post, \"/sample.v1.Sample/fill\", first_id + 4, .Worker {})?\n    first_id + 5\n")
 }
 
 test "a schema without a package, or with a keyword in it, still has a namespace" {
@@ -74,10 +74,13 @@ test "a streaming method takes a sender, and a client reads a stream" {
     has(c, "messages, .One, { mut call, requests, move out => answer_sample_watch(")
     has(c, "messages, .Many, { mut call, requests, move out => answer_sample_fill(")
     has(c, "messages, .Many, { mut call, requests, move out => answer_sample_chat(")
-    has(c, "pub fn SampleWatchSender.send(mut sender: SampleWatchSender, message: other.Resp)")
+    has(c, "pub fn SampleWatchSender.send(mut sender: SampleWatchSender, call: connectrpc.ServerCall, message: other.Resp)")
     has(c, "pub fn SampleWatchStream.next(mut stream: SampleWatchStream) -> std.Option<other.Resp>")
     has(c, "connectrpc.call_client_stream(client.base_url, \"sample.v1.Sample/fill\", messages, encoded, options)")
     assert !c.contains("SampleFillSender")
+    // Only an answer of many messages is worth sending in parts, which costs the client its connection.
+    has(c, "connectrpc.serve_live_stream(req, mut live, options, messages, .One, { mut call, requests, move out => answer_sample_watch(")
+    has(c, "connectrpc.serve_stream(req, options, messages, .Many, { mut call, requests, move out => answer_sample_fill(")
 }
 
 test "a service without methods is named" {
@@ -123,7 +126,7 @@ test "JSON keeps the schema's name for an enum value named UNKNOWN" {
 
 test "generated locals do not shadow a package's name" {
     let cases: [(str, str); 9] = [
-        ("message", "pub fn SChannelSender.send(mut sender: SChannelSender, message_: message.v1.M) fails { connectrpc.Error } {"),
+        ("message", "pub fn SChannelSender.send(mut sender: SChannelSender, call: connectrpc.ServerCall, message_: message.v1.M) fails { connectrpc.Error } {"),
         ("out", "let SChannelSender { out: out_ } = move sender"),
         ("stream", "pub fn SChannelStream.next(mut stream_: SChannelStream) -> std.Option<stream.v1.M>"),
         ("requests", "for request in requests_ {"),

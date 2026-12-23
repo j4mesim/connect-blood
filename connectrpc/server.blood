@@ -7,8 +7,8 @@ pub struct ServerOptions {
     /// The largest request message, in bytes. Past it a call fails `ResourceExhausted`. Set the HTTP
     /// server's `max_body` higher, or it answers a plain 413 first.
     pub max_request_bytes: u64 = 4_194_304,
-    /// The largest answer to a streaming call, in bytes. The whole answer is held in memory until the handler
-    /// returns, so past it [[Sender.send]] fails `ResourceExhausted`.
+    /// The largest answer to a streaming call that is held in memory until the handler returns, in bytes. Past it
+    /// [[Sender.send]] fails `ResourceExhausted`. What [[serve_live]] sends at once has no such limit.
     pub max_stream_bytes: u64 = 67_108_864,
 }
 

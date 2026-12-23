@@ -72,6 +72,7 @@ priv struct Locals {
     first_id: str,
     bytes: str,
     limits: str,
+    live: str,
 }
 
 /// `want`, with underscores appended until it isn't one of `roots`.
@@ -96,6 +97,7 @@ priv fn locals_for(schema: proto.gen.Schema, file: proto.gen.FileModel) -> Local
         let snake = protoc_gen.snake(svc.name)
         let _ = roots.insert("add_${snake}_routes")
         let _ = roots.insert("serve_${snake}")
+        let _ = roots.insert("stream_${snake}")
         for m in svc.methods {
             if m.server_streaming {
                 let prefix = type_prefix(svc, m)
@@ -127,6 +129,7 @@ priv fn locals_for(schema: proto.gen.Schema, file: proto.gen.FileModel) -> Local
         first_id: fresh(roots, "first_id"),
         bytes: fresh(roots, "bytes"),
         limits: fresh(roots, "limits"),
+        live: fresh(roots, "live"),
     }
 }
 
@@ -147,6 +150,7 @@ priv fn check_names(file: proto.gen.FileModel) fails { protoc_gen.Refusal } {
         claim(mut seen, "${svc.name}Client", "the client of service \"${svc.full_name}\"")?
         claim(mut seen, "add_${snake}_routes", "the routes of service \"${svc.full_name}\"")?
         claim(mut seen, "serve_${snake}", "the server entry of service \"${svc.full_name}\"")?
+        claim(mut seen, "stream_${snake}", "the live server entry of service \"${svc.full_name}\"")?
         for m in svc.methods {
             claim(mut seen, "answer_${snake}_${m.name}", "the handler of method \"${m.name}\" in service \"${svc.full_name}\"")?
             if m.server_streaming {
@@ -190,7 +194,7 @@ priv fn emit_server(mut out: str, l: Locals, svc: proto.gen.Service, methods: [C
     let snake: str = protoc_gen.snake(svc.name)
     line(mut out, "/// The server side of `${svc.full_name}`: provide a layer of it, and answer its routes with")
     line(mut out, "/// [[serve_${snake}]].")
-    line(mut out, "pub service ${name} {")
+    line(mut out, "pub shareable service ${name} {")
     for m in methods {
         line(mut out, "    ${handler_signature(m, l)}")
     }
@@ -199,17 +203,32 @@ priv fn emit_server(mut out: str, l: Locals, svc: proto.gen.Service, methods: [C
     line(mut out, "/// Adds `${svc.full_name}`'s routes, numbered from `first_id`, and returns the next free id.")
     line(mut out, "pub fn add_${snake}_routes(mut ${l.b}: http.RouterBuilder, ${l.first_id}: u32) -> u32 fails { http.RouteConflict } {")
     for i in 0..methods.len() {
-        line(mut out, "    ${l.b}.add(.Post, \"/${methods[i].procedure}\", ${l.first_id} + ${i})?")
+        line(mut out, "    ${l.b}.add_with_plan(.Post, \"/${methods[i].procedure}\", ${l.first_id} + ${i}, .Worker {})?")
     }
     line(mut out, "    ${l.first_id} + ${methods.len()}")
     line(mut out, "}")
     line(mut out, "")
+    let live = has_server_streaming(methods)
     line(mut out, "/// Answers a request the router matched to one of [[add_${snake}_routes]]'s routes, under any prefix.")
     line(mut out, "/// `None` means it matched something else, or nothing.")
     line(mut out, "pub fn serve_${snake}(")
     line(mut out, "    ${l.req}: http.Request,")
     line(mut out, "    ${l.options}: connectrpc.ServerOptions = connectrpc.ServerOptions {},")
     line(mut out, ") -> std.Option<http.Response> needs { ${name}, std.sys.Clock } {")
+    if live {
+        line(mut out, "    let ${l.live} = connectrpc.Live.buffered()")
+        line(mut out, "    let ${l.reply} = stream_${snake}(${l.req}, mut ${l.live}, ${l.options})")
+        line(mut out, "    ${l.live}.release()")
+        line(mut out, "    ${l.reply}")
+        line(mut out, "}")
+        line(mut out, "")
+        line(mut out, "/// [[serve_${snake}]] for a `connectrpc.LiveApp`: each message is sent as its handler makes it.")
+        line(mut out, "pub fn stream_${snake}(")
+        line(mut out, "    ${l.req}: http.Request,")
+        line(mut out, "    mut ${l.live}: connectrpc.Live,")
+        line(mut out, "    ${l.options}: connectrpc.ServerOptions = connectrpc.ServerOptions {},")
+        line(mut out, ") -> std.Option<http.Response> needs { ${name}, std.sys.Clock } {")
+    }
     line(mut out, "    let .Some(${l.route}) = ${l.req}.route_pattern() else { return .None }")
     for m in methods {
         line(mut out, "    if ${l.route}.ends_with(\"/${m.procedure}\") {")
@@ -219,7 +238,8 @@ priv fn emit_server(mut out: str, l: Locals, svc: proto.gen.Service, methods: [C
             line(mut out, "        return .Some(connectrpc.serve_method(${l.req}, ${l.options}, ${l.messages}, { ${l.call}, ${l.body} => try ${answer}(mut ${l.call}, ${l.body}) }))")
         } else {
             let requests: str = if m.client_streaming { ".Many" } else { ".One" }
-            line(mut out, "        return .Some(connectrpc.serve_stream(${l.req}, ${l.options}, ${l.messages}, ${requests}, { mut ${l.call}, ${l.requests}, move ${l.out} => ${answer}(mut ${l.call}, ${l.requests}, move ${l.out}) }))")
+            let serve: str = if m.server_streaming { "serve_live_stream(${l.req}, mut ${l.live}" } else { "serve_stream(${l.req}" }
+            line(mut out, "        return .Some(connectrpc.${serve}, ${l.options}, ${l.messages}, ${requests}, { mut ${l.call}, ${l.requests}, move ${l.out} => ${answer}(mut ${l.call}, ${l.requests}, move ${l.out}) }))")
         }
         line(mut out, "    }")
     }
@@ -229,6 +249,11 @@ priv fn emit_server(mut out: str, l: Locals, svc: proto.gen.Service, methods: [C
         line(mut out, "")
         if is_unary(m) { emit_unary_answer(mut out, l, snake, name, m) } else { emit_stream_answer(mut out, l, snake, name, m) }
     }
+}
+
+priv fn has_server_streaming(methods: [ConnectMethod]) -> bool {
+    for m in methods { if m.server_streaming { return true } }
+    false
 }
 
 priv fn emit_unary_answer(mut out: str, l: Locals, snake: str, service_name: str, m: ConnectMethod) {
@@ -244,9 +269,9 @@ priv fn emit_stream_answer(mut out: str, l: Locals, snake: str, service_name: st
         line(mut out, "/// Where `${m.procedure}` sends its answers.")
         line(mut out, "pub struct ${sender} { priv out: connectrpc.Sender }")
         line(mut out, "")
-        line(mut out, "pub fn ${sender}.send(mut ${l.sender}: ${sender}, ${l.message}: ${m.output}) fails { connectrpc.Error } {")
+        line(mut out, "pub fn ${sender}.send(mut ${l.sender}: ${sender}, ${l.call}: connectrpc.ServerCall, ${l.message}: ${m.output}) fails { connectrpc.Error } {")
         line(mut out, "    let ${l.messages} = ${m.messages}")
-        line(mut out, "    ${l.sender}.out.send(${l.messages}, ${m.output}.encode(${l.message}))?")
+        line(mut out, "    ${l.sender}.out.send(${l.call}, ${l.messages}, ${m.output}.encode(${l.message}))?")
         line(mut out, "}")
         line(mut out, "")
     }
@@ -265,7 +290,8 @@ priv fn emit_stream_answer(mut out: str, l: Locals, snake: str, service_name: st
         line(mut out, "        ${service_name}.${protoc_gen.ident(m.name)}(mut ${l.call}, ${l.decoded}, mut ${l.sender})?")
     } else {
         line(mut out, "        let ${l.messages} = ${m.messages}")
-        line(mut out, "        ${l.out}.send(${l.messages}, ${m.output}.encode(${service_name}.${protoc_gen.ident(m.name)}(mut ${l.call}, ${l.decoded})?))?")
+        line(mut out, "        let ${l.message} = ${service_name}.${protoc_gen.ident(m.name)}(mut ${l.call}, ${l.decoded})?")
+        line(mut out, "        ${l.out}.send(${l.call}, ${l.messages}, ${m.output}.encode(${l.message}))?")
     }
     line(mut out, "        .Ok(())")
     line(mut out, "    } catch { e => .Err(e) }")

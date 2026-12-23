@@ -43,7 +43,7 @@ priv const PETS_JSON_VALUES: [connectrpc.json.EnumValue; 4] = [
 
 /// The server side of `pets.v1.Pets`: provide a layer of it, and answer its routes with
 /// [[serve_pets]].
-pub service Pets {
+pub shareable service Pets {
     fn get_pet(mut call: connectrpc.ServerCall, request: pets.v1.GetPetRequest) -> pets.v1.Pet fails { connectrpc.Error }
     fn r#match(mut call: connectrpc.ServerCall, request: pets.v1.MatchRequest) -> pets.v1.GetPetRequest fails { connectrpc.Error }
     fn watch_pets(mut call: connectrpc.ServerCall, request: pets.v1.GetPetRequest, mut out: PetsWatchPetsSender) fails { connectrpc.Error }
@@ -51,9 +51,9 @@ pub service Pets {
 
 /// Adds `pets.v1.Pets`'s routes, numbered from `first_id`, and returns the next free id.
 pub fn add_pets_routes(mut b: http.RouterBuilder, first_id: u32) -> u32 fails { http.RouteConflict } {
-    b.add(.Post, "/pets.v1.Pets/GetPet", first_id + 0)?
-    b.add(.Post, "/pets.v1.Pets/Match", first_id + 1)?
-    b.add(.Post, "/pets.v1.Pets/WatchPets", first_id + 2)?
+    b.add_with_plan(.Post, "/pets.v1.Pets/GetPet", first_id + 0, .Worker {})?
+    b.add_with_plan(.Post, "/pets.v1.Pets/Match", first_id + 1, .Worker {})?
+    b.add_with_plan(.Post, "/pets.v1.Pets/WatchPets", first_id + 2, .Worker {})?
     first_id + 3
 }
 
@@ -61,6 +61,18 @@ pub fn add_pets_routes(mut b: http.RouterBuilder, first_id: u32) -> u32 fails { 
 /// `None` means it matched something else, or nothing.
 pub fn serve_pets(
     req: http.Request,
+    options: connectrpc.ServerOptions = connectrpc.ServerOptions {},
+) -> std.Option<http.Response> needs { Pets, std.sys.Clock } {
+    let live = connectrpc.Live.buffered()
+    let reply = stream_pets(req, mut live, options)
+    live.release()
+    reply
+}
+
+/// [[serve_pets]] for a `connectrpc.LiveApp`: each message is sent as its handler makes it.
+pub fn stream_pets(
+    req: http.Request,
+    mut live: connectrpc.Live,
     options: connectrpc.ServerOptions = connectrpc.ServerOptions {},
 ) -> std.Option<http.Response> needs { Pets, std.sys.Clock } {
     let .Some(route) = req.route_pattern() else { return .None }
@@ -74,7 +86,7 @@ pub fn serve_pets(
     }
     if route.ends_with("/pets.v1.Pets/WatchPets") {
         let messages = connectrpc.Messages { schema: connectrpc.json.Schema { messages: PETS_JSON_MESSAGES, fields: PETS_JSON_FIELDS, enums: PETS_JSON_ENUMS, values: PETS_JSON_VALUES }, input: 2, output: 4 }
-        return .Some(connectrpc.serve_stream(req, options, messages, .One, { mut call, requests, move out => answer_pets_watch_pets(mut call, requests, move out) }))
+        return .Some(connectrpc.serve_live_stream(req, mut live, options, messages, .One, { mut call, requests, move out => answer_pets_watch_pets(mut call, requests, move out) }))
     }
     .None
 }
@@ -92,9 +104,9 @@ priv fn answer_pets_match(mut call: connectrpc.ServerCall, body: [u8]) -> std.Ve
 /// Where `pets.v1.Pets/WatchPets` sends its answers.
 pub struct PetsWatchPetsSender { priv out: connectrpc.Sender }
 
-pub fn PetsWatchPetsSender.send(mut sender: PetsWatchPetsSender, message: pets.v1.Pet) fails { connectrpc.Error } {
+pub fn PetsWatchPetsSender.send(mut sender: PetsWatchPetsSender, call: connectrpc.ServerCall, message: pets.v1.Pet) fails { connectrpc.Error } {
     let messages = connectrpc.Messages { schema: connectrpc.json.Schema { messages: PETS_JSON_MESSAGES, fields: PETS_JSON_FIELDS, enums: PETS_JSON_ENUMS, values: PETS_JSON_VALUES }, input: 2, output: 4 }
-    sender.out.send(messages, pets.v1.Pet.encode(message))?
+    sender.out.send(call, messages, pets.v1.Pet.encode(message))?
 }
 
 priv fn answer_pets_watch_pets(mut call: connectrpc.ServerCall, requests: [std.Vec<u8>], move out: connectrpc.Sender) -> (connectrpc.Sender, std.Result<(), connectrpc.Error>) needs { Pets } {
@@ -157,13 +169,13 @@ pub fn PetsClient.watch_pets(
 
 /// The server side of `pets.v1.Shop`: provide a layer of it, and answer its routes with
 /// [[serve_shop]].
-pub service Shop {
+pub shareable service Shop {
     fn price_of(mut call: connectrpc.ServerCall, request: pets.v1.Pet) -> money.Price fails { connectrpc.Error }
 }
 
 /// Adds `pets.v1.Shop`'s routes, numbered from `first_id`, and returns the next free id.
 pub fn add_shop_routes(mut b: http.RouterBuilder, first_id: u32) -> u32 fails { http.RouteConflict } {
-    b.add(.Post, "/pets.v1.Shop/PriceOf", first_id + 0)?
+    b.add_with_plan(.Post, "/pets.v1.Shop/PriceOf", first_id + 0, .Worker {})?
     first_id + 1
 }
 
