@@ -34,9 +34,9 @@ generate() {
 # Generated files that don't match the plugin would leave the tests checking old code.
 generated_is_current() {
 	generate
-	[[ -z $(git status --porcelain -- '**/generated') ]] || {
+	[[ -z $(git status --porcelain -- '**/generated/**') ]] || {
 		echo "generated files are out of date; commit what \`check.sh generate\` wrote:" >&2
-		git status --short -- '**/generated' >&2
+		git status --short -- '**/generated/**' >&2
 		return 1
 	}
 }
@@ -45,7 +45,7 @@ tests() {
 	blood check
 	blood lint connectrpc/
 	blood test connectrpc/ plugins/shared/ plugins/blood/ plugins/connect/ example/
-	LSAN_OPTIONS=suppressions=$root/conformance/lsan.supp blood test connectrpc/ example/ --asan
+	blood test connectrpc/ example/ --asan
 	blood test connectrpc/ example/ --ubsan
 }
 
@@ -62,7 +62,7 @@ conformance() {
 	blood build connectrpc.conformance.main -o target/conformance
 	suite target/conformance
 	blood build --asan connectrpc.conformance.main -o target/conformance-asan
-	LSAN_OPTIONS=suppressions=$root/conformance/lsan.supp suite target/conformance-asan
+	suite target/conformance-asan
 }
 
 # Names can clash there that don't in this workspace, and `needs` can ask for more than README.md grants.

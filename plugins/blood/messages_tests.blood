@@ -36,7 +36,7 @@ test "an enum value named UNKNOWN gets its own variant" {
         let request = protoc_gen.request_for([("a.proto", source.clone())], ["a.proto"])
         request.proto_file[0].enum_type[0].value[0].name = name.clone()
         let messages = written(request, "a.pb.blood")
-        has(messages, "    UnknownValue,\n    Ok,\n    Unknown(i32),\n")
-        has(messages, "    pub status: JobStatus = .UnknownValue,\n")
+        has(messages, "    Unknown_,\n    Ok,\n    Unknown(i32),\n")
+        has(messages, "    pub status: JobStatus = .Unknown_,\n")
     }
 }

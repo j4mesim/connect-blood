@@ -5,7 +5,7 @@ priv layer Shelter: pets.v1.connect.Pets {
     fn get_pet(mut call: connectrpc.ServerCall, request: pets.v1.GetPetRequest) -> pets.v1.Pet fails { connectrpc.Error } {
         if request.pet_id == 0 { fail connectrpc.Error.new(.NotFound, "no such pet") }
         call.response_trailers.append("x-cost", "1") ?? ()
-        pets.v1.Pet { pet_id: request.pet_id, name: "Rex", coats: [.UnknownValue, .Fluffy] }
+        pets.v1.Pet { pet_id: request.pet_id, name: "Rex", coats: [.Unknown_, .Fluffy] }
     }
 
     fn r#match(mut _call: connectrpc.ServerCall, _request: pets.v1.MatchRequest) -> pets.v1.GetPetRequest fails { connectrpc.Error } {
@@ -62,7 +62,7 @@ test "a generated client and server understand each other" {
         provide { http.Client.Stub(answer("/pets.v1.Pets/GetPet", sent)?) } {
             let reply = pets.v1.connect.PetsClient { base_url: "https://a.test" }.get_pet(asked)?
             assert reply.message.name == "Rex"
-            assert reply.message.coats == [.UnknownValue, .Fluffy]
+            assert reply.message.coats == [.Unknown_, .Fluffy]
             assert reply.trailers.get("x-cost") == .Some("1")
             let requests = http.ClientStubCtrl.requests()
             assert requests[0].url == "https://a.test/pets.v1.Pets/GetPet"
@@ -102,7 +102,7 @@ test "they speak JSON when asked, with the schema's own names" {
         provide { http.Client.Stub(answer("/pets.v1.Pets/GetPet", json, .Json)?) } {
             let client = pets.v1.connect.PetsClient { base_url: "https://a.test" }
             let reply = client.get_pet(pets.v1.GetPetRequest { pet_id: 7 }, connectrpc.CallOptions { codec: .Json })?
-            assert reply.message.coats == [.UnknownValue, .Fluffy]
+            assert reply.message.coats == [.Unknown_, .Fluffy]
             let requests = http.ClientStubCtrl.requests()
             assert requests[0].headers.get("content-type") == .Some("application/json")
             match requests[0].body {
