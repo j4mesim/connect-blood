@@ -167,7 +167,7 @@ A failed call raises `connectrpc.CallFailure`: an `error` with a code, message a
 
 ## Good to know
 
-- An enum value named `UNKNOWN` becomes the variant `Unknown_`, because `Unknown(i32)` holds numbers the schema doesn't list.
+- An enum value named `UNKNOWN`, or `STATUS_UNKNOWN` in an enum `Status`, becomes the variant `Unknown_`, because `Unknown(i32)` holds numbers the schema doesn't list.
 - Header names ending in `-bin` carry unpadded base64, which this package passes through. Write one with `std.enc.base64_str(bytes, .StandardNoPad)`, and read one with `std.enc.base64_decode_vec_with(text, .Standard, .Lenient)`, since a peer may pad it.
 - `connectrpc.serve_unary` and `connectrpc.unary` work without generated code, and `connectrpc.serve_stream` and `connectrpc.open_stream` do for streams. They take and return binary message bytes.
 
