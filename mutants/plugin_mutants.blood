@@ -1,14 +1,11 @@
 /// Bugs in `protoc-gen-connect-blood`. See [[Mutant]].
 namespace mutants
 
-priv const PLUGIN_MUTANTS: [Mutant; 22] = [
+priv const PLUGIN_MUTANTS: [Mutant; 19] = [
     Mutant { bug: "ignores an option it doesn't know", dir: "plugins/shared", file: "run", from: "if !parameter.is_empty() {", to: "if false {" },
     Mutant { bug: "refuses `optional` fields", dir: "plugins/shared", file: "run", from: "let supported_features = FEATURE_PROTO3_OPTIONAL", to: "let supported_features: u64 = 0" },
     Mutant { bug: "writes a sidecar for a file without services", dir: "plugins/connect", file: "main", from: "if source.services.is_empty() { continue }", to: "" },
     Mutant { bug: "keeps the descriptor's hash in the first line", dir: "plugins/blood", file: "main", from: "content: with_header(m.source_path, m.content)", to: "content: m.content.clone()" },
-    Mutant { bug: "refuses enum values named UNKNOWN", dir: "plugins/shared", file: "unknown", from: "\"UNKNOWN\" => .Some(\"_VALUE\"),", to: "" },
-    Mutant { bug: "misses UNKNOWN in nested enums", dir: "plugins/shared", file: "unknown", from: "        rename_in_enums(mut r, name, mut messages[i].enum_type)\n", to: "" },
-    Mutant { bug: "gives JSON the new name of an UNKNOWN value", dir: "plugins/shared", file: "unknown", from: "r.names.lookup_str(value_key(enum_name, value)) ?? value", to: "value.clone()" },
     Mutant { bug: "doesn't escape a method that is a keyword", dir: "plugins/shared", file: "naming", from: "if word == name { return", to: "if false { return" },
     Mutant { bug: "doesn't escape a package that is a keyword", dir: "plugins/shared", file: "naming", from: "out.push(ident(part))", to: "out.push(part)" },
     Mutant { bug: "splits an acronym into letters", dir: "plugins/shared", file: "naming", from: "(std.text.is_ascii_upper(prev) && next_lower)", to: "std.text.is_ascii_upper(prev)" },

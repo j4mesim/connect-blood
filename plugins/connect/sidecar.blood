@@ -377,7 +377,7 @@ priv fn sidecar(request: protoc_gen.Request, file: proto.gen.FileModel) -> str f
     line(mut out, "namespace ${namespace_name};")
     let tables: Option<JsonTables> = .None
     for svc in file.services {
-        if tables is .None && !svc.methods.is_empty() { tables = .Some(emit_json_tables(mut out, request.schema, request.renamed, file, svc)) }
+        if tables is .None && !svc.methods.is_empty() { tables = .Some(emit_json_tables(mut out, request.schema, file, svc)) }
         let methods: Vec<ConnectMethod> = []
         for m in svc.methods {
             if tables is .Some(t) { methods.push(method(names, t, request.without_side_effects, svc, m)) }

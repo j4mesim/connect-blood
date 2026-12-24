@@ -34,9 +34,9 @@ generate() {
 # Generated files that don't match the plugin would leave the tests checking old code.
 generated_is_current() {
 	generate
-	[[ -z $(git status --porcelain -- '**/generated') ]] || {
+	[[ -z $(git status --porcelain -- '**/generated/**') ]] || {
 		echo "generated files are out of date; commit what \`check.sh generate\` wrote:" >&2
-		git status --short -- '**/generated' >&2
+		git status --short -- '**/generated/**' >&2
 		return 1
 	}
 }

@@ -4,14 +4,14 @@ namespace pets.v1;
 
 @derive(Copy, Eq, Show)
 pub enum Mood {
-    UnknownValue,
+    Unknown_,
     Happy,
     Unknown(i32),
 }
 
 pub fn Mood.to_i32(s: Mood) -> i32 {
     match s {
-        .UnknownValue => 0,
+        .Unknown_ => 0,
         .Happy => 1,
         .Unknown(n) => n,
     }
@@ -19,26 +19,26 @@ pub fn Mood.to_i32(s: Mood) -> i32 {
 
 pub fn Mood.from_i32(n: i32) -> Mood {
     match n {
-        0 => .UnknownValue,
+        0 => .Unknown_,
         1 => .Happy,
         other => .Unknown(other),
     }
 }
 
 impl std.Default for Mood {
-    fn default() -> Self { .UnknownValue }
+    fn default() -> Self { .Unknown_ }
 }
 
 @derive(Copy, Eq, Show)
 pub enum Pet_Coat {
-    UnknownValue,
+    Unknown_,
     Fluffy,
     Unknown(i32),
 }
 
 pub fn Pet_Coat.to_i32(s: Pet_Coat) -> i32 {
     match s {
-        .UnknownValue => 0,
+        .Unknown_ => 0,
         .Fluffy => 1,
         .Unknown(n) => n,
     }
@@ -46,14 +46,14 @@ pub fn Pet_Coat.to_i32(s: Pet_Coat) -> i32 {
 
 pub fn Pet_Coat.from_i32(n: i32) -> Pet_Coat {
     match n {
-        0 => .UnknownValue,
+        0 => .Unknown_,
         1 => .Fluffy,
         other => .Unknown(other),
     }
 }
 
 impl std.Default for Pet_Coat {
-    fn default() -> Self { .UnknownValue }
+    fn default() -> Self { .Unknown_ }
 }
 
 @derive(Eq, Show, std.Default)
@@ -212,7 +212,7 @@ pub fn Pet_CostsEntry.merge_reader(move msg: Pet_CostsEntry, mut r: proto.Reader
 pub struct Pet {
     pub pet_id: i64 = 0,
     pub name: str = "",
-    pub mood: Mood = .UnknownValue,
+    pub mood: Mood = .Unknown_,
     pub age: std.Option<i32> = .None,
     pub costs: std.Vec<Pet_CostsEntry> = [],
     pub born: std.Option<google.protobuf.Timestamp> = .None,
