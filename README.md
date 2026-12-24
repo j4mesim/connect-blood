@@ -12,7 +12,7 @@ It does unary and streaming calls, binary Protobuf and JSON, errors with details
 
 - **Pre-alpha**, like Blood itself. APIs will change, and nobody has audited it.
 - **Written mostly by AI.** No person has reviewed every line.
-- **Only Blood 0.0.21 and proto3 schemas** are tested, on Linux x86-64.
+- **Only Blood 0.0.22 and proto3 schemas** are tested, on Linux x86-64.
 - **Both sides can't stream at once.** That needs HTTP/2, which Blood's `http` package doesn't serve apps over yet. A bidirectional method works when the client sends everything first.
 - **The server speaks HTTP/1.1 only**, and a live one (`serve_live`) needs a proxy in front for TLS.
 - **Request streams arrive in full** before the handler runs.
@@ -50,7 +50,7 @@ plugins:
 
 ```blood
 deps: [
-    Dep { name: "connectrpc", source: .Git { url: "https://github.com/j4mesim/connect-blood", tag: "v0.6.0", path: "connectrpc" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    Dep { name: "connectrpc", source: .Git { url: "https://github.com/j4mesim/connect-blood", tag: "v0.6.1", path: "connectrpc" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     Dep { name: "proto", source: .Blood, caps: [] }
 ]
