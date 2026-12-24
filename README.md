@@ -1,15 +1,22 @@
 # connect-blood
 
+[![CI](https://github.com/j4mesim/connect-blood/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/j4mesim/connect-blood/actions/workflows/ci.yml?query=branch%3Amain)
+
 [Connect](https://connectrpc.com) RPC for [Blood](https://github.com/anomalyco/blood): write a Protobuf schema, get a typed client and server that talk to any other Connect implementation, a browser or `curl`.
 
-> [!WARNING]
-> Blood is pre-alpha, and so is this. It isn't audited, and APIs will change. Not affiliated with Blood or Connect.
+It does unary and streaming calls, binary Protobuf and JSON, errors with details, headers and trailers, timeouts, size limits, gzip and GET requests. For gRPC, see [grpc-blood](https://github.com/j4mesim/grpc-blood), which uses the same messages.
 
-| Supported | Not yet |
-|---|---|
-| Unary and streaming calls, binary Protobuf and JSON, errors with details, headers and trailers, timeouts, size limits, gzip, GET requests | Both sides streaming at once |
+## Limitations
 
-It works with Blood 0.0.19 and proto3 schemas.
+- **Pre-alpha**, like Blood itself. APIs will change, and nobody has audited it.
+- **Written mostly by AI.** No person has reviewed every line.
+- **Only Blood 0.0.19 and proto3 schemas** are tested, on Linux x86-64.
+- **Both sides can't stream at once.** That needs HTTP/2, which Blood's `http` package doesn't serve apps over yet. A bidirectional method works when the client sends everything first.
+- **The server speaks HTTP/1.1 only**, and a live one (`serve_live`) needs a proxy in front for TLS.
+- **Request streams arrive in full** before the handler runs.
+- **Messages without a package can be mixed up.** If the package that uses one has a message of the same name, the generated code uses that one instead, without an error. Give every file a package.
+
+Not affiliated with Blood or Connect.
 
 ## Set up
 
@@ -41,7 +48,7 @@ plugins:
 
 ```blood
 deps: [
-    Dep { name: "connectrpc", source: .Git { url: "https://github.com/j4mesim/connect-blood", tag: "v0.5.0", path: "connectrpc" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    Dep { name: "connectrpc", source: .Git { url: "https://github.com/j4mesim/connect-blood", tag: "v0.5.1", path: "connectrpc" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     Dep { name: "proto", source: .Blood, caps: [] }
 ]
@@ -159,7 +166,6 @@ A failed call raises `connectrpc.CallFailure`: an `error` with a code, message a
 ## Good to know
 
 - An enum value named `UNKNOWN` becomes the variant `UnknownValue`, because `Unknown(i32)` holds numbers the schema doesn't list.
-- Both sides of a call can't stream at once: that needs HTTP/2, which Blood's `http` package doesn't serve apps over yet. A bidirectional method works when the client sends everything first.
 - Header names ending in `-bin` carry unpadded base64, which this package passes through. Write one with `std.enc.base64_str(bytes, .StandardNoPad)`, and read one with `std.enc.base64_decode_vec_with(text, .Standard, .Lenient)`, since a peer may pad it.
 - `connectrpc.serve_unary` and `connectrpc.unary` work without generated code, and `connectrpc.serve_stream` and `connectrpc.open_stream` do for streams. They take and return binary message bytes.
 
