@@ -1,5 +1,7 @@
 # connect-blood
 
+[![release](https://img.shields.io/github/v/release/j4mesim/connect-blood.svg)](https://github.com/j4mesim/connect-blood/releases)
+[![license](https://img.shields.io/github/license/j4mesim/connect-blood.svg)](LICENSE)
 [![CI](https://github.com/j4mesim/connect-blood/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/j4mesim/connect-blood/actions/workflows/ci.yml?query=branch%3Amain)
 
 [Connect](https://connectrpc.com) RPC for [Blood](https://github.com/anomalyco/blood): write a Protobuf schema, get a typed client and server that talk to any other Connect implementation, a browser or `curl`.
