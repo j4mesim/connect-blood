@@ -74,7 +74,8 @@ priv fn error_at(doc: std.json.Cursor, fallback: Code) -> Error fails { std.json
         .None => fallback,
     }
     let e = Error { code, message: doc.str_or("message", "")? }
-    if doc.opt_field("details")? is .Some(details) {
+    if doc.opt_field("details")? is .Some(field) {
+        let details = field
         while details.next_elem()? is .Some(item) {
             let encoded = item.field("value")?.as_str()?
             let value = std.enc.base64_decode_vec_with(encoded, .Standard, .Lenient)?

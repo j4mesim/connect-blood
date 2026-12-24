@@ -90,7 +90,8 @@ priv fn stream_error_at(doc: std.json.Cursor, fallback: Code) -> Error fails { s
         if field.kind()? == .Str { message = field.as_str()? }
     }
     let error = Error { code, message }
-    if doc.opt_field("details")? is .Some(details) {
+    if doc.opt_field("details")? is .Some(field) {
+        let details = field
         if details.kind()? == .Array {
             while details.next_elem()? is .Some(item) {
                 if item.kind()? != .Object { continue }
@@ -122,7 +123,8 @@ priv fn parse_end(json: [u8]) -> StreamEnd fails { std.json.Bad, std.Malformed }
             fail std.Malformed { at: 0 }
         }
     }
-    if doc.opt_field("metadata")? is .Some(metadata) {
+    if doc.opt_field("metadata")? is .Some(found) {
+        let metadata = found
         if metadata.kind()? == .Object {
             while metadata.next_field()? is .Some(field) {
                 let name = field.key_str()?

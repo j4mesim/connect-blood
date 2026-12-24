@@ -1,6 +1,6 @@
 # The tools this repo is built and tested with. Sourced by the other scripts.
-BLOOD_VERSION=0.0.19
-BLOOD_SHA256=1ed9c1a22f26a5de04901a0cd2ac4e5dc86fc74dc1151231d30cc01f88a1b9c8
+BLOOD_VERSION=0.0.21
+BLOOD_SHA256=d04da5052614a835d88a8b8f8e6a49d1a0351bdb8d20b0428f71d397247ab53c
 BUF_VERSION=1.61.0
 BUF_SHA256=d82849eca790bacb5b8885a027f31bbfbfdf72b2d93bc82bda8cb2ca20e4faca
 SUITE_VERSION=1.0.9
