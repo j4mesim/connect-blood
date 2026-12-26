@@ -181,7 +181,7 @@ test "fuzz: any query is answered" (seed: u64) {
             let query = ""
             for _i in 0..t.pick(12) { query.push(pieces[t.pick(pieces.len)]) }
             let status = get(query).status
-            let compression = query_text(query, "compression")
+            let compression = std.text.ascii_lower_str(query_text(query, "compression"))
             let unknown_compression = compression != "" && compression != "identity" && compression != "gzip"
             status == 200 || status == 400 || status == 415 || (status == 501 && unknown_compression)
         }

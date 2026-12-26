@@ -91,7 +91,10 @@ priv fn locals_for(schema: proto.gen.Schema, file: proto.gen.FileModel) -> Local
     let roots: Set<str> = Set.new<str>()
     for fixed in ["connectrpc", "std", "http"] { let _ = roots.insert(fixed.clone()) }
     for f in schema.files {
-        if f.package.is_empty() { continue }
+        if f.package.is_empty() {
+            for m in f.messages { let _ = roots.insert(protoc_gen.ident(m.blood_name)) }
+            continue
+        }
         let end = std.text.find_byte_in(f.package, 0, f.package.len(), '.')
         let _ = roots.insert(f.package[0..end].clone())
     }
@@ -149,19 +152,23 @@ priv fn claim(mut seen: std.Map<str, str>, name: str, owner: str) fails { protoc
 /// means something else in the sidecar's namespace: Blood has no way to write the message's name there.
 priv fn check_names(schema: proto.gen.Schema, file: proto.gen.FileModel) fails { protoc_gen.Refusal } {
     let seen: std.Map<str, str> = std.Map.new<str, str>()
-    for svc in file.services {
-        let snake = protoc_gen.snake(svc.name)
-        claim(mut seen, protoc_gen.ident(svc.name), "service \"${svc.full_name}\"")?
-        claim(mut seen, "${svc.name}Client", "the client of service \"${svc.full_name}\"")?
-        claim(mut seen, "add_${snake}_routes", "the routes of service \"${svc.full_name}\"")?
-        claim(mut seen, "serve_${snake}", "the server entry of service \"${svc.full_name}\"")?
-        claim(mut seen, "stream_${snake}", "the live server entry of service \"${svc.full_name}\"")?
-        for m in svc.methods {
-            claim(mut seen, "answer_${snake}_${m.name}", "the handler of method \"${m.name}\" in service \"${svc.full_name}\"")?
-            if m.server_streaming {
-                let prefix = type_prefix(svc, m)
-                claim(mut seen, "${prefix}Sender", "the sender of method \"${m.name}\" in service \"${svc.full_name}\"")?
-                claim(mut seen, "${prefix}Stream", "the stream of method \"${m.name}\" in service \"${svc.full_name}\"")?
+    // Files of one package share a namespace.
+    for sibling in schema.files {
+        if sibling.package != file.package { continue }
+        for svc in sibling.services {
+            let snake = protoc_gen.snake(svc.name)
+            claim(mut seen, protoc_gen.ident(svc.name), "service \"${svc.full_name}\"")?
+            claim(mut seen, "${svc.name}Client", "the client of service \"${svc.full_name}\"")?
+            claim(mut seen, "add_${snake}_routes", "the routes of service \"${svc.full_name}\"")?
+            claim(mut seen, "serve_${snake}", "the server entry of service \"${svc.full_name}\"")?
+            claim(mut seen, "stream_${snake}", "the live server entry of service \"${svc.full_name}\"")?
+            for m in svc.methods {
+                claim(mut seen, "answer_${snake}_${m.name}", "the handler of method \"${m.name}\" in service \"${svc.full_name}\"")?
+                if m.server_streaming {
+                    let prefix = type_prefix(svc, m)
+                    claim(mut seen, "${prefix}Sender", "the sender of method \"${m.name}\" in service \"${svc.full_name}\"")?
+                    claim(mut seen, "${prefix}Stream", "the stream of method \"${m.name}\" in service \"${svc.full_name}\"")?
+                }
             }
         }
     }
@@ -170,9 +177,9 @@ priv fn check_names(schema: proto.gen.Schema, file: proto.gen.FileModel) fails {
     for f in schema.files {
         for m in f.messages {
             if f.package.is_empty() { bare.insert_str_view(m.full_name, protoc_gen.ident(m.blood_name)) }
-            if f.package == own { seen.insert(protoc_gen.ident(m.blood_name), "message \"${m.full_name}\"") }
+            if f.package == own { claim(mut seen, protoc_gen.ident(m.blood_name), "message \"${m.full_name}\"")? }
         }
-        for e in f.enums { if f.package == own { seen.insert(protoc_gen.ident(e.blood_name), "enum \"${e.full_name}\"") } }
+        for e in f.enums { if f.package == own { claim(mut seen, protoc_gen.ident(e.blood_name), "enum \"${e.full_name}\"")? } }
     }
     for svc in file.services {
         for m in svc.methods {
