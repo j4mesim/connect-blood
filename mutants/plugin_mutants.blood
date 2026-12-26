@@ -1,7 +1,7 @@
 /// Bugs in `protoc-gen-connect-blood`. See [[Mutant]].
 namespace mutants
 
-priv const PLUGIN_MUTANTS: [Mutant; 19] = [
+priv const PLUGIN_MUTANTS: [Mutant; 23] = [
     Mutant { bug: "ignores an option it doesn't know", dir: "plugins/shared", file: "run", from: "if !parameter.is_empty() {", to: "if false {" },
     Mutant { bug: "refuses `optional` fields", dir: "plugins/shared", file: "run", from: "let supported_features = FEATURE_PROTO3_OPTIONAL", to: "let supported_features: u64 = 0" },
     Mutant { bug: "writes a sidecar for a file without services", dir: "plugins/connect", file: "main", from: "if source.services.is_empty() { continue }", to: "" },
@@ -21,4 +21,8 @@ priv const PLUGIN_MUTANTS: [Mutant; 19] = [
     Mutant { bug: "does not refuse generated names that collide", dir: "plugins/connect", file: "sidecar", from: "        fail protoc_gen.Refusal { why: \"generated name \\\"$${name}\\\" for $${owner} clashes with $${other}; rename one in the schema\" }\n", to: "        let _ = other\n" },
     Mutant { bug: "keeps calls off the workers", dir: "plugins/connect", file: "sidecar", from: ", .Worker {})?", to: ", .Buffer {})?" },
     Mutant { bug: "sends a single answer as a live stream", dir: "plugins/connect", file: "sidecar", from: "if m.server_streaming { \"serve_live_stream(", to: "if true { \"serve_live_stream(" },
+    Mutant { bug: "takes a message without a package for a generated type of its name", dir: "plugins/connect", file: "sidecar", from: "let .Some(name) = bare.lookup_str(used) else { continue }", to: "let .Some(name) = bare.lookup_str(\"\") else { continue }" },
+    Mutant { bug: "takes a message without a package for one in the sidecar's package", dir: "plugins/connect", file: "sidecar", from: "let own = sidecar_package(file)\n", to: "let own: str = \"-\"\n" },
+    Mutant { bug: "misses a clash with a service in another file", dir: "plugins/connect", file: "sidecar", from: "if sibling.package != file.package { continue }", to: "if sibling.path != file.path { continue }" },
+    Mutant { bug: "lets a local shadow a message without a package", dir: "plugins/connect", file: "sidecar", from: "for m in f.messages { let _ = roots.insert(protoc_gen.ident(m.blood_name)) }", to: "" },
 ]

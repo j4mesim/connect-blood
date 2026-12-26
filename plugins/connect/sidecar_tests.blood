@@ -168,3 +168,48 @@ test "generated names that would collide are refused" {
     has(why, "for service \"p.PetWatchStream\"")
     has(why, "clashes with the stream of method \"Watch\" in service \"p.Pet\"")
 }
+
+test "a method can use a message without a package beside one of the same name in its own" {
+    let common = "syntax = \"proto3\";\nmessage Shared { string text = 1; }\n"
+    let api = "syntax = \"proto3\";\npackage api;\nimport \"common.proto\";\nmessage Shared { int64 id = 1; }\nservice Pets { rpc Go(.Shared) returns (Shared); }\n"
+    let c = written(protoc_gen.request_for([("api.proto", api), ("common.proto", common)], ["api.proto"]), "api.connect.blood")
+    has(c, "request: Shared) -> api.Shared fails")
+}
+
+test "a message without a package is refused when its name is taken where the sidecar is" {
+    let common = "syntax = \"proto3\";\nmessage Shared { string text = 1; }\nmessage PetsClient { string text = 1; }\nenum Mood { MOOD_NONE = 0; }\n"
+    let head = "syntax = \"proto3\";\npackage api;\nimport \"common.proto\";\nmessage M {}\n"
+    for (service, clash) in [
+        ("service Pets { rpc Go(.PetsClient) returns (M); }", "the client of service \"api.Pets\""),
+        ("service Shared { rpc Go(M) returns (.Shared); }", "service \"api.Shared\""),
+    ] {
+        let why = written(protoc_gen.request_for([("api.proto", "${head}${service}\n"), ("common.proto", common.clone())], ["api.proto"]), "api.connect.blood")
+        has(why, "has no package and clashes with ${clash}; give it a package")
+    }
+    for declared in ["message Shared { int64 id = 1; }", "enum Shared { SHARED_NONE = 0; }"] {
+        let beside = "syntax = \"proto3\";\npackage api.connect;\n${declared}\n"
+        let api = "${head}service Pets { rpc Go(.Shared) returns (M); }\n"
+        let why = written(protoc_gen.request_for([("api.proto", api), ("common.proto", common.clone()), ("beside.proto", beside)], ["api.proto"]), "api.connect.blood")
+        has(why, "message \"Shared\", used by method \"Go\" in service \"api.Pets\", has no package and clashes with")
+        has(why, "\"api.connect.Shared\"")
+    }
+}
+
+test "names are checked against the package's other files, and against a package named like the sidecar's" {
+    let common = "syntax = \"proto3\";\nmessage PetsClient {}\n"
+    let pets = "syntax = \"proto3\";\npackage api;\nmessage P {}\nservice Pets { rpc Go(P) returns (P); }\n"
+    let api = "syntax = \"proto3\";\npackage api;\nimport \"common.proto\";\nmessage M {}\nservice Foo { rpc Go(.PetsClient) returns (M); }\n"
+    let why = written(protoc_gen.request_for([("api.proto", api), ("common.proto", common), ("pets.proto", pets.clone())], ["api.proto"]), "api.connect.blood")
+    has(why, "has no package and clashes with the client of service \"api.Pets\"")
+    let beside = "syntax = \"proto3\";\npackage api.connect;\nmessage Pets {}\n"
+    let taken = written(protoc_gen.request_for([("pets.proto", pets), ("beside.proto", beside)], ["pets.proto"]), "pets.connect.blood")
+    has(taken, "generated name \"Pets\" for message \"api.connect.Pets\" clashes with service \"api.Pets\"")
+}
+
+test "generated locals do not shadow a message without a package" {
+    let common = "syntax = \"proto3\";\nmessage body {}\nmessage request {}\n"
+    let api = "syntax = \"proto3\";\npackage api;\nimport \"common.proto\";\nservice S { rpc Go(.request) returns (.body); }\n"
+    let c = written(protoc_gen.request_for([("api.proto", api), ("common.proto", common)], ["api.proto"]), "api.connect.blood")
+    has(c, "request_: request) -> body fails")
+    has(c, "body_: [u8]")
+}

@@ -164,3 +164,25 @@ test "a stream yields each message, then its error if it has one" {
         }
     }
 }
+
+priv layer Desk: notes.connect.Notes {
+    fn save(mut _call: connectrpc.ServerCall, request: Note) -> notes.Note fails { connectrpc.Error } {
+        notes.Note { note_id: request.text.len().to_i64() }
+    }
+}
+
+priv layer DeskSite: http.App needs { notes.connect.Notes, std.sys.Clock } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { let _ = notes.connect.add_notes_routes(mut b, 0)? }
+
+    fn handle(mut req: http.Request) -> http.Response { notes.connect.serve_notes(req) ?? http.Response.status(404) }
+}
+
+test "a method can take a message without a package, though its own package has one of that name" {
+    provide { std.sys.Clock.Test, Desk, DeskSite } {
+        let asked = Note { text: "hello" }
+        provide { http.Client.Stub(answer("/notes.Notes/Save", asked.encode())?) } {
+            let reply = notes.connect.NotesClient { base_url: "https://a.test" }.save(asked)?
+            assert reply.message.note_id == 5
+        }
+    }
+}

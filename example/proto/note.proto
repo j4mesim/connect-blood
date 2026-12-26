@@ -1,0 +1,6 @@
+syntax = "proto3";
+
+// No package, and the same name as notes.Note.
+message Note {
+  string text = 1;
+}
