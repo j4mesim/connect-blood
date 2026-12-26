@@ -145,8 +145,9 @@ priv fn claim(mut seen: std.Map<str, str>, name: str, owner: str) fails { protoc
     seen.insert(name.clone(), owner.clone())
 }
 
-/// Refuses two generated types or functions that would get the same name.
-priv fn check_names(file: proto.gen.FileModel) fails { protoc_gen.Refusal } {
+/// Refuses two generated types or functions that would get the same name, and a message without a package whose name
+/// means something else in the sidecar's namespace: Blood has no way to write the message's name there.
+priv fn check_names(schema: proto.gen.Schema, file: proto.gen.FileModel) fails { protoc_gen.Refusal } {
     let seen: std.Map<str, str> = std.Map.new<str, str>()
     for svc in file.services {
         let snake = protoc_gen.snake(svc.name)
@@ -164,7 +165,28 @@ priv fn check_names(file: proto.gen.FileModel) fails { protoc_gen.Refusal } {
             }
         }
     }
+    let own = sidecar_package(file)
+    let bare: std.Map<str, str> = std.Map.new<str, str>()
+    for f in schema.files {
+        for m in f.messages {
+            if f.package.is_empty() { bare.insert_str_view(m.full_name, protoc_gen.ident(m.blood_name)) }
+            if f.package == own { seen.insert(protoc_gen.ident(m.blood_name), "message \"${m.full_name}\"") }
+        }
+        for e in f.enums { if f.package == own { seen.insert(protoc_gen.ident(e.blood_name), "enum \"${e.full_name}\"") } }
+    }
+    for svc in file.services {
+        for m in svc.methods {
+            for used in [m.input, m.output] {
+                let .Some(name) = bare.lookup_str(used) else { continue }
+                let .Some(other) = seen.lookup_str(name) else { continue }
+                fail protoc_gen.Refusal { why: "message \"${used}\", used by method \"${m.name}\" in service \"${svc.full_name}\", has no package and clashes with ${other}; give it a package" }
+            }
+        }
+    }
 }
+
+/// The package that a sidecar's names are in.
+priv fn sidecar_package(file: proto.gen.FileModel) -> str { if file.package.is_empty() { "connect" } else { "${file.package}.connect" } }
 
 priv fn is_unary(m: ConnectMethod) -> bool { !m.client_streaming && !m.server_streaming }
 
@@ -367,14 +389,13 @@ priv fn emit_reply_stream(mut out: str, l: Locals, stream: str, m: ConnectMethod
 }
 
 priv fn sidecar(request: protoc_gen.Request, file: proto.gen.FileModel) -> str fails { protoc_gen.Refusal } {
-    check_names(file)?
+    check_names(request.schema, file)?
     let names = message_names(request.schema)
     let l = locals_for(request.schema, file)
     let out: str = ""
     line(mut out, protoc_gen.header(PLUGIN, file.path))
     line(mut out, "")
-    let namespace_name = if file.package.is_empty() { "connect" } else { "${protoc_gen.namespace_of(file.package)}.connect" }
-    line(mut out, "namespace ${namespace_name};")
+    line(mut out, "namespace ${protoc_gen.namespace_of(sidecar_package(file))};")
     let tables: Option<JsonTables> = .None
     for svc in file.services {
         if tables is .None && !svc.methods.is_empty() { tables = .Some(emit_json_tables(mut out, request.schema, file, svc)) }

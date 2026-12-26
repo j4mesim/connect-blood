@@ -16,7 +16,7 @@ It does unary and streaming calls, binary Protobuf and JSON, errors with details
 - **Both sides can't stream at once.** That needs HTTP/2, which Blood's `http` package doesn't serve apps over yet. A bidirectional method works when the client sends everything first.
 - **The server speaks HTTP/1.1 only**, and a live one (`serve_live`) needs a proxy in front for TLS.
 - **Request streams arrive in full** before the handler runs.
-- **Messages without a package can be mixed up.** If the package that uses one has a message of the same name, the generated code uses that one instead, without an error. Give every file a package.
+- **Some messages without a package are refused.** If the package that uses one in a field has a message or enum of the same name, the plugins stop with an error, because Blood can't tell the two apart. Give every file a package.
 
 Not affiliated with Blood or Connect.
 

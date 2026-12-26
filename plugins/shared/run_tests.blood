@@ -28,3 +28,13 @@ test "a request that can't be met says why" {
     let own = respond(request_for([("other.proto", OTHER)], ["other.proto"]), { _r => .Err(Refusal { why: "no" }) })
     assert own.error == "no"
 }
+
+test "a field whose message has no package is refused when its own package has one of that name" {
+    let common = "syntax = \"proto3\";\nmessage Shared { string text = 1; }\n"
+    let api = "syntax = \"proto3\";\npackage api;\nimport \"common.proto\";\nmessage Other { int64 id = 1; }\nmessage Holder { .Shared shared = 1; }\n"
+    let request = request_for([("common.proto", common), ("api.proto", api)], ["api.proto"])
+    for file in mut request.proto_file { if file.package == "api" { file.message_type[0].name = "Shared" } }
+    let refused = answer(request)
+    assert refused.error.contains("package-less type 'Shared' is shadowed by 'api.Shared'")
+    assert refused.file.is_empty()
+}
