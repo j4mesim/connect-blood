@@ -2,7 +2,7 @@
 
 namespace google.protobuf
 
-@derive(Copy, Eq, Show)
+@derive(Copy, std.Eq, std.Show)
 pub enum NullValue {
     NullValue,
     Unknown(i32),
@@ -26,7 +26,7 @@ impl std.Default for NullValue {
     fn default() -> Self { .NullValue }
 }
 
-@derive(Eq, Show, std.Default)
+@derive(std.Eq, std.Show, std.Default)
 pub struct Struct_FieldsEntry {
     pub key: str = "",
     pub value: std.Option<Value> = .None,
@@ -84,7 +84,7 @@ pub fn Struct_FieldsEntry.merge_reader(move msg: Struct_FieldsEntry, mut r: prot
     out
 }
 
-@derive(Eq, Show, std.Default)
+@derive(std.Eq, std.Show, std.Default)
 pub struct Struct {
     pub fields: std.Vec<Struct_FieldsEntry> = [],
     pub unknown: proto.UnknownFields = proto.UnknownFields.empty(),
@@ -165,7 +165,7 @@ priv fn find_index_Struct_FieldsEntry(items: std.Vec<Struct_FieldsEntry>, key: s
     .None
 }
 
-@derive(Eq, Show)
+@derive(std.Eq, std.Show)
 pub enum Value_Kind {
     NullValue(NullValue),
     NumberValue(f64),
@@ -174,7 +174,7 @@ pub enum Value_Kind {
     StructValue(Struct),
     ListValue(ListValue),
 }
-@derive(Eq, Show, std.Default)
+@derive(std.Eq, std.Show, std.Default)
 pub struct Value {
     pub kind: std.Option<Value_Kind> = .None,
     pub unknown: proto.UnknownFields = proto.UnknownFields.empty(),
@@ -267,7 +267,7 @@ pub fn Value.merge_reader(move msg: Value, mut r: proto.Reader, data: [u8]) -> V
     out
 }
 
-@derive(Eq, Show, std.Default)
+@derive(std.Eq, std.Show, std.Default)
 pub struct ListValue {
     pub values: std.Vec<Value> = [],
     pub unknown: proto.UnknownFields = proto.UnknownFields.empty(),

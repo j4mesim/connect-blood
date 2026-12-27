@@ -2,7 +2,7 @@
 
 namespace money
 
-@derive(Eq, Show, std.Default)
+@derive(std.Eq, std.Show, std.Default)
 pub struct Price {
     pub currency: str = "",
     pub cents: i64 = 0,

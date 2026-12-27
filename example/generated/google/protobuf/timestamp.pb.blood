@@ -2,7 +2,7 @@
 
 namespace google.protobuf
 
-@derive(Eq, Show, std.Default)
+@derive(std.Eq, std.Show, std.Default)
 pub struct Timestamp {
     pub seconds: i64 = 0,
     pub nanos: i32 = 0,

@@ -2,7 +2,7 @@
 
 namespace message.v1
 
-@derive(Eq, Show, std.Default)
+@derive(std.Eq, std.Show, std.Default)
 pub struct Ping {
     pub text: str = "",
     pub unknown: proto.UnknownFields = proto.UnknownFields.empty(),

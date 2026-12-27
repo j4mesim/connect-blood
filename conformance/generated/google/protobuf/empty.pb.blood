@@ -2,7 +2,7 @@
 
 namespace google.protobuf
 
-@derive(Eq, Show, std.Default)
+@derive(std.Eq, std.Show, std.Default)
 pub struct Empty {
     pub unknown: proto.UnknownFields = proto.UnknownFields.empty(),
 }
