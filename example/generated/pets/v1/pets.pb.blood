@@ -2,7 +2,7 @@
 
 namespace pets.v1
 
-@derive(Copy, Eq, Show)
+@derive(Copy, std.Eq, std.Show)
 pub enum Mood {
     Unknown_,
     Happy,
@@ -29,7 +29,7 @@ impl std.Default for Mood {
     fn default() -> Self { .Unknown_ }
 }
 
-@derive(Copy, Eq, Show)
+@derive(Copy, std.Eq, std.Show)
 pub enum Pet_Coat {
     Unknown_,
     Fluffy,
@@ -56,7 +56,7 @@ impl std.Default for Pet_Coat {
     fn default() -> Self { .Unknown_ }
 }
 
-@derive(Eq, Show, std.Default)
+@derive(std.Eq, std.Show, std.Default)
 pub struct GetPetRequest {
     pub pet_id: i64 = 0,
     pub unknown: proto.UnknownFields = proto.UnknownFields.empty(),
@@ -96,12 +96,12 @@ pub fn GetPetRequest.merge_reader(move msg: GetPetRequest, mut r: proto.Reader, 
     out
 }
 
-@derive(Eq, Show)
+@derive(std.Eq, std.Show)
 pub enum MatchRequest_By {
     Name(str),
     Mood(Mood),
 }
-@derive(Eq, Show, std.Default)
+@derive(std.Eq, std.Show, std.Default)
 pub struct MatchRequest {
     pub by: std.Option<MatchRequest_By> = .None,
     pub unknown: proto.UnknownFields = proto.UnknownFields.empty(),
@@ -150,7 +150,7 @@ pub fn MatchRequest.merge_reader(move msg: MatchRequest, mut r: proto.Reader, da
     out
 }
 
-@derive(Eq, Show, std.Default)
+@derive(std.Eq, std.Show, std.Default)
 pub struct Pet_CostsEntry {
     pub key: str = "",
     pub value: std.Option<money.Price> = .None,
@@ -208,7 +208,7 @@ pub fn Pet_CostsEntry.merge_reader(move msg: Pet_CostsEntry, mut r: proto.Reader
     out
 }
 
-@derive(Eq, Show, std.Default)
+@derive(std.Eq, std.Show, std.Default)
 pub struct Pet {
     pub pet_id: i64 = 0,
     pub name: str = "",

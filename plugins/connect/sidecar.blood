@@ -183,7 +183,7 @@ priv fn check_names(schema: proto.gen.Schema, file: proto.gen.FileModel) fails {
     }
     for svc in file.services {
         for m in svc.methods {
-            for used in [m.input, m.output] {
+            for used in [m.input.clone(), m.output.clone()] {
                 let .Some(name) = bare.lookup_str(used) else { continue }
                 let .Some(other) = seen.lookup_str(name) else { continue }
                 fail protoc_gen.Refusal { why: "message \"${used}\", used by method \"${m.name}\" in service \"${svc.full_name}\", has no package and clashes with ${other}; give it a package" }

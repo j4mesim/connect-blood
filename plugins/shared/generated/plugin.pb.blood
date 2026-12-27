@@ -2,7 +2,7 @@
 
 namespace protoc_gen.plugin
 
-@derive(Eq, Show, std.Default)
+@derive(std.Eq, std.Show, std.Default)
 pub struct CodeGeneratorRequest {
     pub file_to_generate: std.Vec<str> = [],
     pub parameter: str = "",
@@ -55,7 +55,7 @@ pub fn CodeGeneratorRequest.merge_reader(move msg: CodeGeneratorRequest, mut r: 
     out
 }
 
-@derive(Eq, Show, std.Default)
+@derive(std.Eq, std.Show, std.Default)
 pub struct CodeGeneratorResponse {
     pub error: str = "",
     pub supported_features: u64 = 0,
@@ -108,7 +108,7 @@ pub fn CodeGeneratorResponse.merge_reader(move msg: CodeGeneratorResponse, mut r
     out
 }
 
-@derive(Eq, Show, std.Default)
+@derive(std.Eq, std.Show, std.Default)
 pub struct CodeGeneratorResponse_File {
     pub name: str = "",
     pub content: str = "",
@@ -152,7 +152,7 @@ pub fn CodeGeneratorResponse_File.merge_reader(move msg: CodeGeneratorResponse_F
     out
 }
 
-@derive(Eq, Show, std.Default)
+@derive(std.Eq, std.Show, std.Default)
 pub struct FileDescriptorSet {
     pub file: std.Vec<FileDescriptorProto> = [],
     pub unknown: proto.UnknownFields = proto.UnknownFields.empty(),
@@ -197,7 +197,7 @@ pub fn FileDescriptorSet.merge_reader(move msg: FileDescriptorSet, mut r: proto.
     out
 }
 
-@derive(Eq, Show, std.Default)
+@derive(std.Eq, std.Show, std.Default)
 pub struct FileDescriptorProto {
     pub name: str = "",
     pub package: str = "",
@@ -268,7 +268,7 @@ pub fn FileDescriptorProto.merge_reader(move msg: FileDescriptorProto, mut r: pr
     out
 }
 
-@derive(Eq, Show, std.Default)
+@derive(std.Eq, std.Show, std.Default)
 pub struct ServiceDescriptorProto {
     pub name: str = "",
     pub method: std.Vec<MethodDescriptorProto> = [],
@@ -317,7 +317,7 @@ pub fn ServiceDescriptorProto.merge_reader(move msg: ServiceDescriptorProto, mut
     out
 }
 
-@derive(Eq, Show, std.Default)
+@derive(std.Eq, std.Show, std.Default)
 pub struct MethodDescriptorProto {
     pub name: str = "",
     pub options: std.Option<MethodOptions> = .None,
@@ -375,7 +375,7 @@ pub fn MethodDescriptorProto.merge_reader(move msg: MethodDescriptorProto, mut r
     out
 }
 
-@derive(Eq, Show, std.Default)
+@derive(std.Eq, std.Show, std.Default)
 pub struct MethodOptions {
     pub idempotency_level: i32 = 0,
     pub unknown: proto.UnknownFields = proto.UnknownFields.empty(),
@@ -415,7 +415,7 @@ pub fn MethodOptions.merge_reader(move msg: MethodOptions, mut r: proto.Reader, 
     out
 }
 
-@derive(Eq, Show, std.Default)
+@derive(std.Eq, std.Show, std.Default)
 pub struct DescriptorProto {
     pub name: str = "",
     pub nested_type: std.Vec<DescriptorProto> = [],
@@ -473,7 +473,7 @@ pub fn DescriptorProto.merge_reader(move msg: DescriptorProto, mut r: proto.Read
     out
 }
 
-@derive(Eq, Show, std.Default)
+@derive(std.Eq, std.Show, std.Default)
 pub struct EnumDescriptorProto {
     pub name: str = "",
     pub value: std.Vec<EnumValueDescriptorProto> = [],
@@ -522,7 +522,7 @@ pub fn EnumDescriptorProto.merge_reader(move msg: EnumDescriptorProto, mut r: pr
     out
 }
 
-@derive(Eq, Show, std.Default)
+@derive(std.Eq, std.Show, std.Default)
 pub struct EnumValueDescriptorProto {
     pub name: str = "",
     pub unknown: proto.UnknownFields = proto.UnknownFields.empty(),

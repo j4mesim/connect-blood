@@ -2,7 +2,7 @@
 
 namespace connectrpc.conformance.v1
 
-@derive(Eq, Show, std.Default)
+@derive(std.Eq, std.Show, std.Default)
 pub struct ClientCompatRequest {
     pub test_name: str = "",
     pub http_version: HTTPVersion = .Unspecified,
@@ -192,13 +192,13 @@ pub fn ClientCompatRequest.merge_reader(move msg: ClientCompatRequest, mut r: pr
     out
 }
 
-@derive(Eq, Show)
+@derive(std.Eq, std.Show)
 pub enum ClientCompatRequest_Cancel_CancelTiming {
     BeforeCloseSend(google.protobuf.Empty),
     AfterCloseSendMs(u32),
     AfterNumResponses(u32),
 }
-@derive(Eq, Show, std.Default)
+@derive(std.Eq, std.Show, std.Default)
 pub struct ClientCompatRequest_Cancel {
     pub cancel_timing: std.Option<ClientCompatRequest_Cancel_CancelTiming> = .None,
     pub unknown: proto.UnknownFields = proto.UnknownFields.empty(),
@@ -266,12 +266,12 @@ pub fn ClientCompatRequest_Cancel.merge_reader(move msg: ClientCompatRequest_Can
     out
 }
 
-@derive(Eq, Show)
+@derive(std.Eq, std.Show)
 pub enum ClientCompatResponse_Result {
     Response(ClientResponseResult),
     Error(ClientErrorResult),
 }
-@derive(Eq, Show, std.Default)
+@derive(std.Eq, std.Show, std.Default)
 pub struct ClientCompatResponse {
     pub test_name: str = "",
     pub result: std.Option<ClientCompatResponse_Result> = .None,
@@ -356,7 +356,7 @@ pub fn ClientCompatResponse.merge_reader(move msg: ClientCompatResponse, mut r: 
     out
 }
 
-@derive(Eq, Show, std.Default)
+@derive(std.Eq, std.Show, std.Default)
 pub struct ClientResponseResult {
     pub response_headers: std.Vec<Header> = [],
     pub payloads: std.Vec<ConformancePayload> = [],
@@ -453,7 +453,7 @@ pub fn ClientResponseResult.merge_reader(move msg: ClientResponseResult, mut r: 
     out
 }
 
-@derive(Eq, Show, std.Default)
+@derive(std.Eq, std.Show, std.Default)
 pub struct ClientErrorResult {
     pub message: str = "",
     pub unknown: proto.UnknownFields = proto.UnknownFields.empty(),
@@ -493,7 +493,7 @@ pub fn ClientErrorResult.merge_reader(move msg: ClientErrorResult, mut r: proto.
     out
 }
 
-@derive(Eq, Show, std.Default)
+@derive(std.Eq, std.Show, std.Default)
 pub struct WireDetails {
     pub actual_status_code: i32 = 0,
     pub connect_error_raw: std.Option<google.protobuf.Struct> = .None,

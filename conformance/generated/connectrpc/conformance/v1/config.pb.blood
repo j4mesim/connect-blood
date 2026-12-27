@@ -2,7 +2,7 @@
 
 namespace connectrpc.conformance.v1
 
-@derive(Copy, Eq, Show)
+@derive(Copy, std.Eq, std.Show)
 pub enum HTTPVersion {
     Unspecified,
     V1,
@@ -35,7 +35,7 @@ impl std.Default for HTTPVersion {
     fn default() -> Self { .Unspecified }
 }
 
-@derive(Copy, Eq, Show)
+@derive(Copy, std.Eq, std.Show)
 pub enum Protocol {
     Unspecified,
     Connect,
@@ -68,7 +68,7 @@ impl std.Default for Protocol {
     fn default() -> Self { .Unspecified }
 }
 
-@derive(Copy, Eq, Show)
+@derive(Copy, std.Eq, std.Show)
 pub enum Codec {
     Unspecified,
     Proto,
@@ -101,7 +101,7 @@ impl std.Default for Codec {
     fn default() -> Self { .Unspecified }
 }
 
-@derive(Copy, Eq, Show)
+@derive(Copy, std.Eq, std.Show)
 pub enum Compression {
     Unspecified,
     Identity,
@@ -143,7 +143,7 @@ impl std.Default for Compression {
     fn default() -> Self { .Unspecified }
 }
 
-@derive(Copy, Eq, Show)
+@derive(Copy, std.Eq, std.Show)
 pub enum StreamType {
     Unspecified,
     Unary,
@@ -182,7 +182,7 @@ impl std.Default for StreamType {
     fn default() -> Self { .Unspecified }
 }
 
-@derive(Copy, Eq, Show)
+@derive(Copy, std.Eq, std.Show)
 pub enum Code {
     Unspecified,
     Canceled,
@@ -254,7 +254,7 @@ impl std.Default for Code {
     fn default() -> Self { .Unspecified }
 }
 
-@derive(Eq, Show, std.Default)
+@derive(std.Eq, std.Show, std.Default)
 pub struct Config {
     pub features: std.Option<Features> = .None,
     pub include_cases: std.Vec<ConfigCase> = [],
@@ -326,7 +326,7 @@ pub fn Config.merge_reader(move msg: Config, mut r: proto.Reader, data: [u8]) ->
     out
 }
 
-@derive(Eq, Show, std.Default)
+@derive(std.Eq, std.Show, std.Default)
 pub struct Features {
     pub versions: std.Vec<HTTPVersion> = [],
     pub protocols: std.Vec<Protocol> = [],
@@ -474,7 +474,7 @@ pub fn Features.merge_reader(move msg: Features, mut r: proto.Reader, data: [u8]
     out
 }
 
-@derive(Eq, Show, std.Default)
+@derive(std.Eq, std.Show, std.Default)
 pub struct ConfigCase {
     pub version: HTTPVersion = .Unspecified,
     pub protocol: Protocol = .Unspecified,
@@ -546,7 +546,7 @@ pub fn ConfigCase.merge_reader(move msg: ConfigCase, mut r: proto.Reader, data: 
     out
 }
 
-@derive(Eq, Show, std.Default)
+@derive(std.Eq, std.Show, std.Default)
 pub struct TLSCreds {
     pub cert: std.Vec<u8> = [],
     pub key: std.Vec<u8> = [],

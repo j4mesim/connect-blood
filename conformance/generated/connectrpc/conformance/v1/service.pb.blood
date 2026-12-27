@@ -2,7 +2,7 @@
 
 namespace connectrpc.conformance.v1
 
-@derive(Copy, Eq, Show)
+@derive(Copy, std.Eq, std.Show)
 pub enum WebSocketMessageType {
     Unspecified,
     Text,
@@ -32,12 +32,12 @@ impl std.Default for WebSocketMessageType {
     fn default() -> Self { .Unspecified }
 }
 
-@derive(Eq, Show)
+@derive(std.Eq, std.Show)
 pub enum UnaryResponseDefinition_Response {
     ResponseData(std.Vec<u8>),
     Error(Error),
 }
-@derive(Eq, Show, std.Default)
+@derive(std.Eq, std.Show, std.Default)
 pub struct UnaryResponseDefinition {
     pub response_headers: std.Vec<Header> = [],
     pub response: std.Option<UnaryResponseDefinition_Response> = .None,
@@ -160,7 +160,7 @@ pub fn UnaryResponseDefinition.merge_reader(move msg: UnaryResponseDefinition, m
     out
 }
 
-@derive(Eq, Show, std.Default)
+@derive(std.Eq, std.Show, std.Default)
 pub struct StreamResponseDefinition {
     pub response_headers: std.Vec<Header> = [],
     pub response_data: std.Vec<std.Vec<u8>> = [],
@@ -276,7 +276,7 @@ pub fn StreamResponseDefinition.merge_reader(move msg: StreamResponseDefinition,
     out
 }
 
-@derive(Eq, Show, std.Default)
+@derive(std.Eq, std.Show, std.Default)
 pub struct UnaryRequest {
     pub response_definition: std.Option<UnaryResponseDefinition> = .None,
     pub request_data: std.Vec<u8> = [],
@@ -334,7 +334,7 @@ pub fn UnaryRequest.merge_reader(move msg: UnaryRequest, mut r: proto.Reader, da
     out
 }
 
-@derive(Eq, Show, std.Default)
+@derive(std.Eq, std.Show, std.Default)
 pub struct UnaryResponse {
     pub payload: std.Option<ConformancePayload> = .None,
     pub unknown: proto.UnknownFields = proto.UnknownFields.empty(),
@@ -388,7 +388,7 @@ pub fn UnaryResponse.merge_reader(move msg: UnaryResponse, mut r: proto.Reader, 
     out
 }
 
-@derive(Eq, Show, std.Default)
+@derive(std.Eq, std.Show, std.Default)
 pub struct IdempotentUnaryRequest {
     pub response_definition: std.Option<UnaryResponseDefinition> = .None,
     pub request_data: std.Vec<u8> = [],
@@ -446,7 +446,7 @@ pub fn IdempotentUnaryRequest.merge_reader(move msg: IdempotentUnaryRequest, mut
     out
 }
 
-@derive(Eq, Show, std.Default)
+@derive(std.Eq, std.Show, std.Default)
 pub struct IdempotentUnaryResponse {
     pub payload: std.Option<ConformancePayload> = .None,
     pub unknown: proto.UnknownFields = proto.UnknownFields.empty(),
@@ -500,7 +500,7 @@ pub fn IdempotentUnaryResponse.merge_reader(move msg: IdempotentUnaryResponse, m
     out
 }
 
-@derive(Eq, Show, std.Default)
+@derive(std.Eq, std.Show, std.Default)
 pub struct ServerStreamRequest {
     pub response_definition: std.Option<StreamResponseDefinition> = .None,
     pub request_data: std.Vec<u8> = [],
@@ -558,7 +558,7 @@ pub fn ServerStreamRequest.merge_reader(move msg: ServerStreamRequest, mut r: pr
     out
 }
 
-@derive(Eq, Show, std.Default)
+@derive(std.Eq, std.Show, std.Default)
 pub struct ServerStreamResponse {
     pub payload: std.Option<ConformancePayload> = .None,
     pub unknown: proto.UnknownFields = proto.UnknownFields.empty(),
@@ -612,7 +612,7 @@ pub fn ServerStreamResponse.merge_reader(move msg: ServerStreamResponse, mut r: 
     out
 }
 
-@derive(Eq, Show, std.Default)
+@derive(std.Eq, std.Show, std.Default)
 pub struct ClientStreamRequest {
     pub response_definition: std.Option<UnaryResponseDefinition> = .None,
     pub request_data: std.Vec<u8> = [],
@@ -670,7 +670,7 @@ pub fn ClientStreamRequest.merge_reader(move msg: ClientStreamRequest, mut r: pr
     out
 }
 
-@derive(Eq, Show, std.Default)
+@derive(std.Eq, std.Show, std.Default)
 pub struct ClientStreamResponse {
     pub payload: std.Option<ConformancePayload> = .None,
     pub unknown: proto.UnknownFields = proto.UnknownFields.empty(),
@@ -724,7 +724,7 @@ pub fn ClientStreamResponse.merge_reader(move msg: ClientStreamResponse, mut r: 
     out
 }
 
-@derive(Eq, Show, std.Default)
+@derive(std.Eq, std.Show, std.Default)
 pub struct BidiStreamRequest {
     pub response_definition: std.Option<StreamResponseDefinition> = .None,
     pub full_duplex: bool = false,
@@ -786,7 +786,7 @@ pub fn BidiStreamRequest.merge_reader(move msg: BidiStreamRequest, mut r: proto.
     out
 }
 
-@derive(Eq, Show, std.Default)
+@derive(std.Eq, std.Show, std.Default)
 pub struct BidiStreamResponse {
     pub payload: std.Option<ConformancePayload> = .None,
     pub unknown: proto.UnknownFields = proto.UnknownFields.empty(),
@@ -840,7 +840,7 @@ pub fn BidiStreamResponse.merge_reader(move msg: BidiStreamResponse, mut r: prot
     out
 }
 
-@derive(Eq, Show, std.Default)
+@derive(std.Eq, std.Show, std.Default)
 pub struct UnimplementedRequest {
     pub unknown: proto.UnknownFields = proto.UnknownFields.empty(),
 }
@@ -876,7 +876,7 @@ pub fn UnimplementedRequest.merge_reader(move msg: UnimplementedRequest, mut r: 
     out
 }
 
-@derive(Eq, Show, std.Default)
+@derive(std.Eq, std.Show, std.Default)
 pub struct UnimplementedResponse {
     pub unknown: proto.UnknownFields = proto.UnknownFields.empty(),
 }
@@ -912,7 +912,7 @@ pub fn UnimplementedResponse.merge_reader(move msg: UnimplementedResponse, mut r
     out
 }
 
-@derive(Eq, Show, std.Default)
+@derive(std.Eq, std.Show, std.Default)
 pub struct ConformancePayload {
     pub data: std.Vec<u8> = [],
     pub request_info: std.Option<ConformancePayload_RequestInfo> = .None,
@@ -970,7 +970,7 @@ pub fn ConformancePayload.merge_reader(move msg: ConformancePayload, mut r: prot
     out
 }
 
-@derive(Eq, Show, std.Default)
+@derive(std.Eq, std.Show, std.Default)
 pub struct ConformancePayload_RequestInfo {
     pub request_headers: std.Vec<Header> = [],
     pub timeout_ms: std.Option<i64> = .None,
@@ -1046,7 +1046,7 @@ pub fn ConformancePayload_RequestInfo.merge_reader(move msg: ConformancePayload_
     out
 }
 
-@derive(Eq, Show, std.Default)
+@derive(std.Eq, std.Show, std.Default)
 pub struct ConformancePayload_ConnectGetInfo {
     pub query_params: std.Vec<Header> = [],
     pub unknown: proto.UnknownFields = proto.UnknownFields.empty(),
@@ -1091,7 +1091,7 @@ pub fn ConformancePayload_ConnectGetInfo.merge_reader(move msg: ConformancePaylo
     out
 }
 
-@derive(Eq, Show, std.Default)
+@derive(std.Eq, std.Show, std.Default)
 pub struct Error {
     pub code: Code = .Unspecified,
     pub message: std.Option<str> = .None,
@@ -1144,7 +1144,7 @@ pub fn Error.merge_reader(move msg: Error, mut r: proto.Reader, data: [u8]) -> E
     out
 }
 
-@derive(Eq, Show, std.Default)
+@derive(std.Eq, std.Show, std.Default)
 pub struct Header {
     pub name: str = "",
     pub value: std.Vec<str> = [],
@@ -1188,12 +1188,12 @@ pub fn Header.merge_reader(move msg: Header, mut r: proto.Reader, data: [u8]) ->
     out
 }
 
-@derive(Eq, Show)
+@derive(std.Eq, std.Show)
 pub enum RawHTTPRequest_Body {
     Unary(MessageContents),
     Stream(StreamContents),
 }
-@derive(Eq, Show, std.Default)
+@derive(std.Eq, std.Show, std.Default)
 pub struct RawHTTPRequest {
     pub verb: str = "",
     pub uri: str = "",
@@ -1309,7 +1309,7 @@ pub fn RawHTTPRequest.merge_reader(move msg: RawHTTPRequest, mut r: proto.Reader
     out
 }
 
-@derive(Eq, Show, std.Default)
+@derive(std.Eq, std.Show, std.Default)
 pub struct RawHTTPRequest_EncodedQueryParam {
     pub name: str = "",
     pub value: std.Option<MessageContents> = .None,
@@ -1371,13 +1371,13 @@ pub fn RawHTTPRequest_EncodedQueryParam.merge_reader(move msg: RawHTTPRequest_En
     out
 }
 
-@derive(Eq, Show)
+@derive(std.Eq, std.Show)
 pub enum MessageContents_Data {
     Binary(std.Vec<u8>),
     Text(str),
     BinaryMessage(google.protobuf.Any),
 }
-@derive(Eq, Show, std.Default)
+@derive(std.Eq, std.Show, std.Default)
 pub struct MessageContents {
     pub data: std.Option<MessageContents_Data> = .None,
     pub compression: Compression = .Unspecified,
@@ -1449,7 +1449,7 @@ pub fn MessageContents.merge_reader(move msg: MessageContents, mut r: proto.Read
     out
 }
 
-@derive(Eq, Show, std.Default)
+@derive(std.Eq, std.Show, std.Default)
 pub struct StreamContents {
     pub items: std.Vec<StreamContents_StreamItem> = [],
     pub unknown: proto.UnknownFields = proto.UnknownFields.empty(),
@@ -1494,7 +1494,7 @@ pub fn StreamContents.merge_reader(move msg: StreamContents, mut r: proto.Reader
     out
 }
 
-@derive(Eq, Show, std.Default)
+@derive(std.Eq, std.Show, std.Default)
 pub struct StreamContents_StreamItem {
     pub flags: u32 = 0,
     pub length: std.Option<u32> = .None,
@@ -1556,12 +1556,12 @@ pub fn StreamContents_StreamItem.merge_reader(move msg: StreamContents_StreamIte
     out
 }
 
-@derive(Eq, Show)
+@derive(std.Eq, std.Show)
 pub enum RawHTTPResponse_Body {
     Unary(MessageContents),
     Stream(StreamContents),
 }
-@derive(Eq, Show, std.Default)
+@derive(std.Eq, std.Show, std.Default)
 pub struct RawHTTPResponse {
     pub status_code: u32 = 0,
     pub headers: std.Vec<Header> = [],
@@ -1664,7 +1664,7 @@ pub fn RawHTTPResponse.merge_reader(move msg: RawHTTPResponse, mut r: proto.Read
     out
 }
 
-@derive(Eq, Show, std.Default)
+@derive(std.Eq, std.Show, std.Default)
 pub struct RawWebSocketRequest {
     pub path: str = "",
     pub query_params: std.Vec<Header> = [],
@@ -1739,7 +1739,7 @@ pub fn RawWebSocketRequest.merge_reader(move msg: RawWebSocketRequest, mut r: pr
     out
 }
 
-@derive(Eq, Show, std.Default)
+@derive(std.Eq, std.Show, std.Default)
 pub struct RawWebSocketResponse {
     pub messages: std.Vec<WebSocketMessage> = [],
     pub close_code: u32 = 0,
@@ -1800,7 +1800,7 @@ pub fn RawWebSocketResponse.merge_reader(move msg: RawWebSocketResponse, mut r: 
     out
 }
 
-@derive(Eq, Show, std.Default)
+@derive(std.Eq, std.Show, std.Default)
 pub struct WebSocketMessage {
     pub r#type: WebSocketMessageType = .Unspecified,
     pub marker: str = "",

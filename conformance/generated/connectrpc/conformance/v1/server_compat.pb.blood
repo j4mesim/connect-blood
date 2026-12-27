@@ -2,7 +2,7 @@
 
 namespace connectrpc.conformance.v1
 
-@derive(Eq, Show, std.Default)
+@derive(std.Eq, std.Show, std.Default)
 pub struct ServerCompatRequest {
     pub protocol: Protocol = .Unspecified,
     pub http_version: HTTPVersion = .Unspecified,
@@ -84,7 +84,7 @@ pub fn ServerCompatRequest.merge_reader(move msg: ServerCompatRequest, mut r: pr
     out
 }
 
-@derive(Eq, Show, std.Default)
+@derive(std.Eq, std.Show, std.Default)
 pub struct ServerCompatResponse {
     pub host: str = "",
     pub port: u32 = 0,
