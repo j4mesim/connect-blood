@@ -95,7 +95,7 @@ priv fn serve(move server: http.BoundServer, handle: http.ServerHandle, options:
 
 /// Something for clients to do. Each says what it saw, which the test compares.
 @derive(Copy)
-priv enum Visit { WatchTwo, WatchNone, WatchHuge, CallDuringSlowCall, LeaveEarly, NeverRead, Crowd, OtherRoutes }
+priv enum Visit { WatchTwo, WatchNone, WatchHuge, CallDuringSlowCall, LeaveEarly, NeverRead, Crowd, OtherRoutes, ExpiredStream }
 
 priv fn visit(what: Visit, url: str, handle: http.ServerHandle, count: std.sync.Shared<std.sync.Atomic<u64>>) -> std.Vec<str> needs {
     http.Client, std.tasks.Tasks, std.sys.Clock,
@@ -109,6 +109,7 @@ priv fn visit(what: Visit, url: str, handle: http.ServerHandle, count: std.sync.
         .NeverRead => never_read(url, handle, count)?,
         .Crowd => crowd(url, count)?,
         .OtherRoutes => other_routes(url),
+        .ExpiredStream => expired_stream(url),
     }
 }
 
@@ -223,6 +224,9 @@ priv fn crowd(url: str, count: std.sync.Shared<std.sync.Atomic<u64>>) -> std.Vec
         lines.push(get_slowly(url, 1, .Some(1_000)))
         lines.push(std.tasks.Task.join_ok<str>(move waiting))
     }
+    // The client starts its timer before the server receives the request. Keep the
+    // worker busy until the server-side budget has elapsed too.
+    std.sys.Clock.sleep(std.time.millis(50))
     stream.close()
     lines.push("stopped: ${reaches(count, 1)}")
     lines.push(get_slowly(url, 1, .Some(1_000)))
@@ -236,6 +240,38 @@ priv fn other_routes(url: str) -> std.Vec<str> needs { http.Client } {
         lines.push(match got { .Ok(res) => "${res.status}", .Err(_) => "failed" })
     }
     lines
+}
+
+/// A streaming call whose timeout has already passed when a worker picks it up.
+priv fn expired_stream(url: str) -> std.Vec<str> needs { http.Client } {
+    let body: Vec<u8> = []
+    body.push_byte(0)
+    body.push_u32_be(2)
+    body.push_byte(0x08)
+    body.push_byte(0x01)
+    let options = http.RequestOptions {
+        headers: [
+            ("content-type", "application/connect+proto"),
+            ("connect-protocol-version", "1"),
+            ("connect-timeout-ms", "0"),
+        ],
+    }
+    let got: std.Result<http.ClientResponse, http.ClientError> = try http.Client.post(
+        "${url}/pets.v1.Pets/WatchPets",
+        http.ClientBody.Bytes { data: move body },
+        options,
+    )
+    match got {
+        .Ok(res) => {
+            let answer = std.text.from_utf8_lossy(res.body)
+            [
+                "${res.status}",
+                res.headers.get("content-type") ?? "missing",
+                if answer.contains("{\"error\":{\"code\":\"deadline_exceeded\"") { "deadline_exceeded" } else { answer.clone() },
+            ]
+        }
+        .Err(_) => ["failed"],
+    }
 }
 
 priv fn elapsed_ms(from: u64) -> u64 needs { std.sys.Clock } { (std.sys.Clock.now() - from) / 1_000_000 }
@@ -290,12 +326,21 @@ test "a server stops although a stream's client isn't reading" {
     }
 }
 
-test "calls wait for a worker, up to a limit, and not once their client has left" {
+test "calls wait for a worker up to a limit and expired calls never run" {
     provide { std.sys.Host, http.DnsLookup, std.tasks.PoolTasks, http.Client.Reactor(LOCAL) } {
         let count = std.sync.Shared.new_atomic<u64>(0)
         defer count.release_atomic()
         assert seen(.Crowd, count, connectrpc.LiveOptions { workers: 1, waiting: 1 })? == ["unavailable", "deadline_exceeded", "stopped: true", "Rex", "stopped"]
         assert read(count) == 2
+    }
+}
+
+test "an expired stream gets a stream error, not a unary one" {
+    provide { std.sys.Host, http.DnsLookup, std.tasks.PoolTasks, http.Client.Reactor(LOCAL) } {
+        let count = std.sync.Shared.new_atomic<u64>(0)
+        defer count.release_atomic()
+        assert seen(.ExpiredStream, count)? == ["200", "application/connect+proto", "deadline_exceeded", "stopped"]
+        assert read(count) == 0
     }
 }
 
