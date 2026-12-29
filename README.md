@@ -12,7 +12,8 @@ It does unary and streaming calls, binary Protobuf and JSON, errors with details
 
 - **Pre-alpha**, like Blood itself. APIs will change, and nobody has audited it.
 - **Written mostly by AI.** No person has reviewed every line.
-- **Only Blood 0.0.25 and proto3 schemas** are tested, on Linux x86-64.
+- **Only Blood 0.0.26 and proto3 schemas** are tested, on Linux x86-64.
+- For Blood 0.0.25 use `v0.8.0`. On 0.0.26 regenerate messages and replace service-specific descriptor types such as `PingerMethodDesc` with `proto.MethodDesc`.
 - **Both sides can't stream at once.** That needs HTTP/2, which Blood's `http` package doesn't serve apps over yet. A bidirectional method works when the client sends everything first.
 - **The server speaks HTTP/1.1 only**, and a live one (`serve_live`) needs a proxy in front for TLS.
 - **Request streams arrive in full** before the handler runs.

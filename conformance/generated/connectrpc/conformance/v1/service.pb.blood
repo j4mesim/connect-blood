@@ -1864,18 +1864,7 @@ pub fn WebSocketMessage.merge_reader(move msg: WebSocketMessage, mut r: proto.Re
 
 pub const CONFORMANCE_SERVICE_SERVICE: str = "connectrpc.conformance.v1.ConformanceService"
 
-pub struct ConformanceServiceMethodDesc {
-    pub name: str,
-    pub path: str,
-    pub input_proto: str,
-    pub output_proto: str,
-    pub input_blood: str,
-    pub output_blood: str,
-    pub client_streaming: bool,
-    pub server_streaming: bool,
-}
-
-pub const CONFORMANCE_SERVICE_UNARY: ConformanceServiceMethodDesc = ConformanceServiceMethodDesc {
+pub const CONFORMANCE_SERVICE_UNARY: proto.MethodDesc = proto.MethodDesc {
     name: "Unary",
     path: "/connectrpc.conformance.v1.ConformanceService/Unary",
     input_proto: "connectrpc.conformance.v1.UnaryRequest",
@@ -1886,7 +1875,7 @@ pub const CONFORMANCE_SERVICE_UNARY: ConformanceServiceMethodDesc = ConformanceS
     server_streaming: false,
 }
 
-pub const CONFORMANCE_SERVICE_SERVER_STREAM: ConformanceServiceMethodDesc = ConformanceServiceMethodDesc {
+pub const CONFORMANCE_SERVICE_SERVER_STREAM: proto.MethodDesc = proto.MethodDesc {
     name: "ServerStream",
     path: "/connectrpc.conformance.v1.ConformanceService/ServerStream",
     input_proto: "connectrpc.conformance.v1.ServerStreamRequest",
@@ -1897,7 +1886,7 @@ pub const CONFORMANCE_SERVICE_SERVER_STREAM: ConformanceServiceMethodDesc = Conf
     server_streaming: true,
 }
 
-pub const CONFORMANCE_SERVICE_CLIENT_STREAM: ConformanceServiceMethodDesc = ConformanceServiceMethodDesc {
+pub const CONFORMANCE_SERVICE_CLIENT_STREAM: proto.MethodDesc = proto.MethodDesc {
     name: "ClientStream",
     path: "/connectrpc.conformance.v1.ConformanceService/ClientStream",
     input_proto: "connectrpc.conformance.v1.ClientStreamRequest",
@@ -1908,7 +1897,7 @@ pub const CONFORMANCE_SERVICE_CLIENT_STREAM: ConformanceServiceMethodDesc = Conf
     server_streaming: false,
 }
 
-pub const CONFORMANCE_SERVICE_BIDI_STREAM: ConformanceServiceMethodDesc = ConformanceServiceMethodDesc {
+pub const CONFORMANCE_SERVICE_BIDI_STREAM: proto.MethodDesc = proto.MethodDesc {
     name: "BidiStream",
     path: "/connectrpc.conformance.v1.ConformanceService/BidiStream",
     input_proto: "connectrpc.conformance.v1.BidiStreamRequest",
@@ -1919,7 +1908,7 @@ pub const CONFORMANCE_SERVICE_BIDI_STREAM: ConformanceServiceMethodDesc = Confor
     server_streaming: true,
 }
 
-pub const CONFORMANCE_SERVICE_UNIMPLEMENTED: ConformanceServiceMethodDesc = ConformanceServiceMethodDesc {
+pub const CONFORMANCE_SERVICE_UNIMPLEMENTED: proto.MethodDesc = proto.MethodDesc {
     name: "Unimplemented",
     path: "/connectrpc.conformance.v1.ConformanceService/Unimplemented",
     input_proto: "connectrpc.conformance.v1.UnimplementedRequest",
@@ -1930,7 +1919,7 @@ pub const CONFORMANCE_SERVICE_UNIMPLEMENTED: ConformanceServiceMethodDesc = Conf
     server_streaming: false,
 }
 
-pub const CONFORMANCE_SERVICE_IDEMPOTENT_UNARY: ConformanceServiceMethodDesc = ConformanceServiceMethodDesc {
+pub const CONFORMANCE_SERVICE_IDEMPOTENT_UNARY: proto.MethodDesc = proto.MethodDesc {
     name: "IdempotentUnary",
     path: "/connectrpc.conformance.v1.ConformanceService/IdempotentUnary",
     input_proto: "connectrpc.conformance.v1.IdempotentUnaryRequest",
@@ -1941,7 +1930,7 @@ pub const CONFORMANCE_SERVICE_IDEMPOTENT_UNARY: ConformanceServiceMethodDesc = C
     server_streaming: false,
 }
 
-pub const CONFORMANCE_SERVICE_METHODS: [ConformanceServiceMethodDesc; 6] = [
+pub const CONFORMANCE_SERVICE_METHODS: [proto.MethodDesc; 6] = [
     CONFORMANCE_SERVICE_UNARY,
     CONFORMANCE_SERVICE_SERVER_STREAM,
     CONFORMANCE_SERVICE_CLIENT_STREAM,

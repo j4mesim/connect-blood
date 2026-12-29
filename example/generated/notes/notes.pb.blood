@@ -44,18 +44,7 @@ pub fn Note.merge_reader(move msg: Note, mut r: proto.Reader, data: [u8]) -> Not
 
 pub const NOTES_SERVICE: str = "notes.Notes"
 
-pub struct NotesMethodDesc {
-    pub name: str,
-    pub path: str,
-    pub input_proto: str,
-    pub output_proto: str,
-    pub input_blood: str,
-    pub output_blood: str,
-    pub client_streaming: bool,
-    pub server_streaming: bool,
-}
-
-pub const NOTES_SAVE: NotesMethodDesc = NotesMethodDesc {
+pub const NOTES_SAVE: proto.MethodDesc = proto.MethodDesc {
     name: "Save",
     path: "/notes.Notes/Save",
     input_proto: "Note",
@@ -66,6 +55,6 @@ pub const NOTES_SAVE: NotesMethodDesc = NotesMethodDesc {
     server_streaming: false,
 }
 
-pub const NOTES_METHODS: [NotesMethodDesc; 1] = [
+pub const NOTES_METHODS: [proto.MethodDesc; 1] = [
     NOTES_SAVE,
 ]
