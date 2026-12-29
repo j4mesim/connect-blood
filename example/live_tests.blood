@@ -95,10 +95,10 @@ priv fn serve(move server: http.BoundServer, handle: http.ServerHandle, options:
 
 /// Something for clients to do. Each says what it saw, which the test compares.
 @derive(Copy)
-priv enum Visit { WatchTwo, WatchNone, WatchHuge, CallDuringSlowCall, LeaveEarly, NeverRead, Crowd, OtherRoutes, ExpiredStream }
+priv enum Visit { WatchTwo, WatchNone, WatchHuge, CallDuringSlowCall, LeaveEarly, NeverRead, Crowd, OtherRoutes, ExpiredStream, LeftWaiting, ExpiredUnary, ExpiredInvalid }
 
-priv fn visit(what: Visit, url: str, handle: http.ServerHandle, count: std.sync.Shared<std.sync.Atomic<u64>>) -> std.Vec<str> needs {
-    http.Client, std.tasks.Tasks, std.sys.Clock,
+priv fn visit(what: Visit, url: str, port: u16, handle: http.ServerHandle, count: std.sync.Shared<std.sync.Atomic<u64>>) -> std.Vec<str> needs {
+    http.Client, std.tasks.Tasks, std.sys.Clock, std.sys.Net,
 } fails { connectrpc.CallFailure } {
     match what {
         .WatchTwo => watch(url, TWO_PETS)?,
@@ -110,6 +110,9 @@ priv fn visit(what: Visit, url: str, handle: http.ServerHandle, count: std.sync.
         .Crowd => crowd(url, count)?,
         .OtherRoutes => other_routes(url),
         .ExpiredStream => expired_stream(url),
+        .LeftWaiting => left_waiting(url, port, count)?,
+        .ExpiredUnary => expired_unary(url, count)?,
+        .ExpiredInvalid => expired_invalid(url),
     }
 }
 
@@ -119,10 +122,11 @@ priv fn seen(what: Visit, count: std.sync.Shared<std.sync.Atomic<u64>>, options:
 } fails { std.sys.IoError } {
     let (server, handle) = http.BoundServer.bind(http.ServerConfig { drain_ms: 100 })?
     defer handle.release()
-    let url = "http://127.0.0.1:${server.port()}"
+    let port = server.port()
+    let url = "http://127.0.0.1:${port}"
     scope {
         let clients = fork {
-            let lines: std.Vec<str> = try { visit(what, url, handle, count)? } catch { e => ["failed: ${e.error.message}"] }
+            let lines: std.Vec<str> = try { visit(what, url, port, handle, count)? } catch { e => ["failed: ${e.error.message}"] }
             handle.shutdown()
             lines
         }
@@ -242,36 +246,170 @@ priv fn other_routes(url: str) -> std.Vec<str> needs { http.Client } {
     lines
 }
 
-/// A streaming call whose timeout has already passed when a worker picks it up.
+/// Streaming calls whose timeout has already passed when a worker picks them up.
 priv fn expired_stream(url: str) -> std.Vec<str> needs { http.Client } {
-    let body: Vec<u8> = []
-    body.push_byte(0)
-    body.push_u32_be(2)
-    body.push_byte(0x08)
-    body.push_byte(0x01)
-    let options = http.RequestOptions {
+    let lines: std.Vec<str> = []
+    for media in ["application/connect+proto", "application/connect+json"] {
+        let body: Vec<u8> = []
+        body.push_byte(0)
+        body.push_u32_be(2)
+        body.push_byte(0x08)
+        body.push_byte(0x01)
+        let options = http.RequestOptions {
+            headers: [
+                ("content-type", media.clone()),
+                ("connect-protocol-version", "1"),
+                ("connect-timeout-ms", "0"),
+            ],
+        }
+        let got: std.Result<http.ClientResponse, http.ClientError> = try http.Client.post(
+            "${url}/pets.v1.Pets/WatchPets",
+            http.ClientBody.Bytes { data: move body },
+            options,
+        )
+        match got {
+            .Ok(res) => {
+                let answer = std.text.from_utf8_lossy(res.body)
+                lines.push(media.clone())
+                lines.push("${res.status}")
+                lines.push(res.headers.get("content-type") ?? "missing")
+                lines.push(if answer.contains("{\"error\":{\"code\":\"deadline_exceeded\"") { "deadline_exceeded" } else { "other" })
+            }
+            .Err(_) => {
+                lines.push(media.clone())
+                lines.push("failed")
+                lines.push("failed")
+                lines.push("failed")
+            }
+        }
+    }
+    lines
+}
+
+/// A queued call with no Connect timeout whose client resets the connection before a worker takes it.
+priv fn left_waiting(url: str, port: u16, count: std.sync.Shared<std.sync.Atomic<u64>>) -> std.Vec<str> needs { http.Client, std.tasks.Tasks, std.sys.Clock, std.sys.Net } fails { connectrpc.CallFailure } {
+    let lines: std.Vec<str> = []
+    let stream = open(url, PETS_FOREVER)?
+    let timeout: Option<std.os.Timespec> = .Some { value: std.os.Timespec { sec: 5, nsec: 0 } }
+    let connected: std.Result<std.os.Fd, std.sys.IoError> = try std.sys.Net.connect(std.sys.SocketAddr.localhost(port), timeout)
+    match connected {
+        .Ok(fd) => {
+            let request = std.bytes.Bytes.new()
+            request.push_str("GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\nPOST /pets.v1.Pets/GetPet HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/proto\r\nConnect-Protocol-Version: 1\r\nContent-Length: 2\r\n\r\n")
+            request.push_bytes([0x08, 0x05])
+            let sent: std.Result<(), std.sys.IoError> = try std.sys.Net.send(fd, request.view_of())
+            lines.push("raw sent: ${sent is .Ok(_)}")
+            std.sys.Clock.sleep(std.time.millis(100))
+            std.sys.Net.close(move fd) ?? ()
+        }
+        .Err(_) => { lines.push("raw connect failed") }
+    }
+    std.sys.Clock.sleep(std.time.millis(150))
+    stream.close()
+    let stopped = reaches(count, 1)
+    lines.push("stream stopped: ${stopped}, count: ${read(count)}")
+    std.sys.Clock.sleep(std.time.millis(100))
+    lines.push("handler calls: ${read(count)}")
+    lines.push(get_slowly(url, 1, .Some(1_000)))
+    lines
+}
+
+/// An expired unary call queued behind a busy worker, with no client-side timeout.
+priv fn expired_unary(url: str, count: std.sync.Shared<std.sync.Atomic<u64>>) -> std.Vec<str> needs { http.Client, std.tasks.Tasks, std.sys.Clock } fails { connectrpc.CallFailure } {
+    let lines: std.Vec<str> = []
+    let stream = open(url, PETS_FOREVER)?
+    scope {
+        let waiting = fork {
+            let body: Vec<u8> = []
+            body.push_byte(0x08)
+            body.push_byte(5)
+            let options = http.RequestOptions {
+                headers: [
+                    ("content-type", "application/proto"),
+                    ("connect-protocol-version", "1"),
+                    ("connect-timeout-ms", "1"),
+                ],
+                timeout: .Some(http.ClientTimeout { connect_ms: 1_000, headers_ms: 1_000, total_ms: 1_000, idle_ms: 1_000 }),
+            }
+            let got: std.Result<http.ClientResponse, http.ClientError> = try http.Client.post(
+                "${url}/pets.v1.Pets/GetPet",
+                http.ClientBody.Bytes { data: move body },
+                options,
+            )
+            let lines: std.Vec<str> = match got {
+                .Ok(res) => {
+                    let answer = std.text.from_utf8_lossy(res.body)
+                    [
+                        "${res.status}",
+                        res.headers.get("content-type") ?? "missing",
+                        if answer.contains("\"deadline_exceeded\"") { "deadline_exceeded" } else { "other" },
+                    ]
+                }
+                .Err(_) => ["failed", "failed", "failed"],
+            }
+            lines
+        }
+        std.sys.Clock.sleep(std.time.millis(30))
+        stream.close()
+        for line in std.tasks.Task.join_ok<std.Vec<str>>(move waiting) { lines.push(line.clone()) }
+    }
+    lines.push("handler calls: ${read(count)}")
+    lines.push(get_slowly(url, 1, .Some(1_000)))
+    lines
+}
+
+/// Invalid requests with an expired timeout still get their protocol error, not deadline_exceeded.
+priv fn expired_invalid(url: str) -> std.Vec<str> needs { http.Client } {
+    let lines: std.Vec<str> = []
+    let frame: Vec<u8> = []
+    frame.push_bytes([0, 0, 0, 0, 2, 8, 1])
+    let bad_stream = http.RequestOptions {
         headers: [
-            ("content-type", "application/connect+proto"),
+            ("content-type", "application/connect+json; charset=latin1"),
             ("connect-protocol-version", "1"),
             ("connect-timeout-ms", "0"),
         ],
     }
-    let got: std.Result<http.ClientResponse, http.ClientError> = try http.Client.post(
-        "${url}/pets.v1.Pets/WatchPets",
-        http.ClientBody.Bytes { data: move body },
-        options,
+    let first: std.Result<http.ClientResponse, http.ClientError> = try http.Client.post(
+        "${url}/pets.v1.Pets/WatchPets", http.ClientBody.Bytes { data: frame }, bad_stream,
     )
-    match got {
-        .Ok(res) => {
-            let answer = std.text.from_utf8_lossy(res.body)
-            [
-                "${res.status}",
-                res.headers.get("content-type") ?? "missing",
-                if answer.contains("{\"error\":{\"code\":\"deadline_exceeded\"") { "deadline_exceeded" } else { answer.clone() },
-            ]
-        }
-        .Err(_) => ["failed"],
+    match first { .Ok(res) => lines.push("${res.status}"), .Err(_) => lines.push("failed") }
+    let unary: Vec<u8> = []
+    unary.push_bytes([0x08, 0x05])
+    let bad_version = http.RequestOptions {
+        headers: [
+            ("content-type", "application/proto"),
+            ("connect-protocol-version", "2"),
+            ("connect-timeout-ms", "0"),
+        ],
     }
+    let second: std.Result<http.ClientResponse, http.ClientError> = try http.Client.post(
+        "${url}/pets.v1.Pets/GetPet", http.ClientBody.Bytes { data: unary }, bad_version,
+    )
+    match second {
+        .Ok(res) => {
+            lines.push("${res.status}")
+            lines.push(if std.text.from_utf8_lossy(res.body).contains("invalid_argument") { "invalid_argument" } else { "other" })
+        }
+        .Err(_) => {
+            lines.push("failed")
+            lines.push("failed")
+        }
+    }
+    let unary2: Vec<u8> = []
+    unary2.push_bytes([0x08, 0x05])
+    let bad_type = http.RequestOptions {
+        headers: [
+            ("content-type", "text/plain"),
+            ("connect-protocol-version", "1"),
+            ("connect-timeout-ms", "0"),
+        ],
+    }
+    let third: std.Result<http.ClientResponse, http.ClientError> = try http.Client.post(
+        "${url}/pets.v1.Pets/GetPet", http.ClientBody.Bytes { data: unary2 }, bad_type,
+    )
+    match third { .Ok(res) => lines.push("${res.status}"), .Err(_) => lines.push("failed") }
+    lines
 }
 
 priv fn elapsed_ms(from: u64) -> u64 needs { std.sys.Clock } { (std.sys.Clock.now() - from) / 1_000_000 }
@@ -339,8 +477,46 @@ test "an expired stream gets a stream error, not a unary one" {
     provide { std.sys.Host, http.DnsLookup, std.tasks.PoolTasks, http.Client.Reactor(LOCAL) } {
         let count = std.sync.Shared.new_atomic<u64>(0)
         defer count.release_atomic()
-        assert seen(.ExpiredStream, count)? == ["200", "application/connect+proto", "deadline_exceeded", "stopped"]
+        assert seen(.ExpiredStream, count)? == [
+            "application/connect+proto", "200", "application/connect+proto", "deadline_exceeded",
+            "application/connect+json", "200", "application/connect+json", "deadline_exceeded", "stopped",
+        ]
         assert read(count) == 0
+    }
+}
+
+test "an expired unary call gets a unary error and does not run" {
+    provide { std.sys.Host, http.DnsLookup, std.tasks.PoolTasks, http.Client.Reactor(LOCAL) } {
+        let count = std.sync.Shared.new_atomic<u64>(0)
+        defer count.release_atomic()
+        assert seen(.ExpiredUnary, count, connectrpc.LiveOptions { workers: 1, waiting: 1 })? == [
+            "504", "application/json", "deadline_exceeded", "handler calls: 1", "Rex", "stopped",
+        ]
+        assert read(count) == 2
+    }
+}
+
+test "invalid requests with an expired timeout keep their protocol errors" {
+    provide { std.sys.Host, http.DnsLookup, std.tasks.PoolTasks, http.Client.Reactor(LOCAL) } {
+        let count = std.sync.Shared.new_atomic<u64>(0)
+        defer count.release_atomic()
+        assert seen(.ExpiredInvalid, count)? == ["415", "400", "invalid_argument", "415", "stopped"]
+        assert read(count) == 0
+    }
+}
+
+test "a queued call whose client left never runs" {
+    provide { std.sys.Host, http.DnsLookup, std.tasks.PoolTasks, http.Client.Reactor(LOCAL) } {
+        let count = std.sync.Shared.new_atomic<u64>(0)
+        defer count.release_atomic()
+        let lines = seen(.LeftWaiting, count, connectrpc.LiveOptions { workers: 1, waiting: 1 })?
+        assert lines.len() == 5
+        assert lines[0] == "raw sent: true"
+        assert lines[1] == "stream stopped: true, count: 1"
+        assert lines[2] == "handler calls: 1"
+        assert lines[3] == "Rex"
+        assert lines[4] == "stopped"
+        assert read(count) == 2
     }
 }
 
