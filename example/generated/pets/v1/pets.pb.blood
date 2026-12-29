@@ -341,18 +341,7 @@ priv fn find_index_Pet_CostsEntry(items: std.Vec<Pet_CostsEntry>, key: str) -> s
 
 pub const PETS_SERVICE: str = "pets.v1.Pets"
 
-pub struct PetsMethodDesc {
-    pub name: str,
-    pub path: str,
-    pub input_proto: str,
-    pub output_proto: str,
-    pub input_blood: str,
-    pub output_blood: str,
-    pub client_streaming: bool,
-    pub server_streaming: bool,
-}
-
-pub const PETS_GET_PET: PetsMethodDesc = PetsMethodDesc {
+pub const PETS_GET_PET: proto.MethodDesc = proto.MethodDesc {
     name: "GetPet",
     path: "/pets.v1.Pets/GetPet",
     input_proto: "pets.v1.GetPetRequest",
@@ -363,7 +352,7 @@ pub const PETS_GET_PET: PetsMethodDesc = PetsMethodDesc {
     server_streaming: false,
 }
 
-pub const PETS_MATCH: PetsMethodDesc = PetsMethodDesc {
+pub const PETS_MATCH: proto.MethodDesc = proto.MethodDesc {
     name: "Match",
     path: "/pets.v1.Pets/Match",
     input_proto: "pets.v1.MatchRequest",
@@ -374,7 +363,7 @@ pub const PETS_MATCH: PetsMethodDesc = PetsMethodDesc {
     server_streaming: false,
 }
 
-pub const PETS_WATCH_PETS: PetsMethodDesc = PetsMethodDesc {
+pub const PETS_WATCH_PETS: proto.MethodDesc = proto.MethodDesc {
     name: "WatchPets",
     path: "/pets.v1.Pets/WatchPets",
     input_proto: "pets.v1.GetPetRequest",
@@ -385,7 +374,7 @@ pub const PETS_WATCH_PETS: PetsMethodDesc = PetsMethodDesc {
     server_streaming: true,
 }
 
-pub const PETS_METHODS: [PetsMethodDesc; 3] = [
+pub const PETS_METHODS: [proto.MethodDesc; 3] = [
     PETS_GET_PET,
     PETS_MATCH,
     PETS_WATCH_PETS,
@@ -393,18 +382,7 @@ pub const PETS_METHODS: [PetsMethodDesc; 3] = [
 
 pub const SHOP_SERVICE: str = "pets.v1.Shop"
 
-pub struct ShopMethodDesc {
-    pub name: str,
-    pub path: str,
-    pub input_proto: str,
-    pub output_proto: str,
-    pub input_blood: str,
-    pub output_blood: str,
-    pub client_streaming: bool,
-    pub server_streaming: bool,
-}
-
-pub const SHOP_PRICE_OF: ShopMethodDesc = ShopMethodDesc {
+pub const SHOP_PRICE_OF: proto.MethodDesc = proto.MethodDesc {
     name: "PriceOf",
     path: "/pets.v1.Shop/PriceOf",
     input_proto: "pets.v1.Pet",
@@ -415,6 +393,6 @@ pub const SHOP_PRICE_OF: ShopMethodDesc = ShopMethodDesc {
     server_streaming: false,
 }
 
-pub const SHOP_METHODS: [ShopMethodDesc; 1] = [
+pub const SHOP_METHODS: [proto.MethodDesc; 1] = [
     SHOP_PRICE_OF,
 ]

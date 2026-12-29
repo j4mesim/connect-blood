@@ -44,18 +44,7 @@ pub fn Ping.merge_reader(move msg: Ping, mut r: proto.Reader, data: [u8]) -> Pin
 
 pub const PINGER_SERVICE: str = "message.v1.Pinger"
 
-pub struct PingerMethodDesc {
-    pub name: str,
-    pub path: str,
-    pub input_proto: str,
-    pub output_proto: str,
-    pub input_blood: str,
-    pub output_blood: str,
-    pub client_streaming: bool,
-    pub server_streaming: bool,
-}
-
-pub const PINGER_WATCH: PingerMethodDesc = PingerMethodDesc {
+pub const PINGER_WATCH: proto.MethodDesc = proto.MethodDesc {
     name: "Watch",
     path: "/message.v1.Pinger/Watch",
     input_proto: "message.v1.Ping",
@@ -66,6 +55,6 @@ pub const PINGER_WATCH: PingerMethodDesc = PingerMethodDesc {
     server_streaming: true,
 }
 
-pub const PINGER_METHODS: [PingerMethodDesc; 1] = [
+pub const PINGER_METHODS: [proto.MethodDesc; 1] = [
     PINGER_WATCH,
 ]

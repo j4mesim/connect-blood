@@ -1,7 +1,7 @@
 /// Bugs in streaming calls. See [[Mutant]].
 namespace mutants
 
-priv const STREAM_MUTANTS: [Mutant; 60] = [
+priv const STREAM_MUTANTS: [Mutant; 65] = [
     Mutant { bug: "writes a frame's length in the wrong byte order", file: "envelope", from: "out.push_u32_be(", to: "out.push_u32_le(" },
     Mutant { bug: "writes a repeated trailer twice", file: "envelope", from: "if seen { continue }", to: "" },
     Mutant { bug: "splits a trailer by the case of its name", file: "envelope", from: "std.text.ascii_lower_str(h.name)", to: "h.name.clone()" },
@@ -57,6 +57,11 @@ priv const STREAM_MUTANTS: [Mutant; 60] = [
     Mutant { bug: "doesn't say that a message is ready", file: "live", from: "        match live.hub { .Some(hub) => hub.wake.wake(), .None => () }\n", to: "" },
     Mutant { bug: "keeps a stream whose client left", file: "live", from: "{ hub.remove_stream(meta.request_id) }", to: "{}" },
     Mutant { bug: "runs a call whose client left", file: "live", from: "if !hub.has_stream(id) {", to: "if false {" },
+    Mutant { bug: "runs a call that expired in the worker queue", file: "live", from: "if expired_in_queue(req, start_ns) && can_answer_expired(req) {", to: "if false {" },
+    Mutant { bug: "answers an expired stream as a unary error", file: "live", from: "if is_codec(content_type, stream_type(.Proto), .Proto) {", to: "if false {" },
+    Mutant { bug: "answers an expired JSON stream as Protobuf", file: "live", from: "    } else if is_codec(content_type, stream_type(.Json), .Json) {\n        .Json", to: "    } else if is_codec(content_type, stream_type(.Json), .Json) {\n        .Proto" },
+    Mutant { bug: "answers an expired unary call with the wrong code", file: "live", from: "        return error_response(e)", to: "        return error_response(Error.new(.Unknown, \"wrong\"))" },
+    Mutant { bug: "ignores the protocol version on an expired call", file: "live", from: "    if (req.header(HEADER_VERSION) ?? PROTOCOL_VERSION) != PROTOCOL_VERSION { return false }\n", to: "" },
     Mutant { bug: "runs one call at a time", file: "live", from: "for _ in 0..workers {", to: "for _ in 0..1 {" },
     Mutant { bug: "lets any number of calls wait", file: "live", from: "std.sync.Channel.new<LiveWork>(waiting)", to: "std.sync.Channel.new<LiveWork>(64)" },
     Mutant { bug: "runs the app on a request that matched no route", file: "live", from: "        if http.unmatched_response(req) is .Some(response) { return .Reply(response) }\n", to: "" },

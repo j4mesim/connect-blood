@@ -51,6 +51,7 @@ priv struct LiveStream {
 }
 
 priv struct LiveWork {
+    start_ns: u64,
     id: u64,
     job: http.OffloadJob<http.Outcome>,
     req: http.Request,
@@ -92,19 +93,56 @@ pub fn serve_live(move server: http.BoundServer, handle: http.ServerHandle, opti
 }
 
 /// Answers waiting calls until there will be no more.
-priv fn work_live(hub: LiveHub, work: std.sync.Shared<std.sync.Channel<LiveWork>>) needs { LiveApp } {
+priv fn work_live(hub: LiveHub, work: std.sync.Shared<std.sync.Channel<LiveWork>>) needs { LiveApp, std.sys.Clock } {
     loop {
         let .Some(next) = next_work(work) else { return }
-        let LiveWork { id, job, req } = move next
+        let LiveWork { start_ns, id, job, req } = move next
         if !hub.has_stream(id) {
             job.cancel()
             continue
         }
         let live = Live { hub: .Some(hub.share()), id, job: .Some(move job) }
-        let response = LiveApp.handle(mut req, mut live)
+        // HTTP keeps a half-closed connection alive for its response. A queued call can
+        // therefore outlive its timeout without an on_close notification.
+        let response = if expired_in_queue(req, start_ns) && can_answer_expired(req) {
+            expired_response(req, Error.new(.DeadlineExceeded, "deadline exceeded"))
+        } else {
+            LiveApp.handle(mut req, mut live)
+        }
         live.reply(move response)
         live.release()
     }
+}
+
+priv fn expired_in_queue(req: http.Request, start_ns: u64) -> bool needs { std.sys.Clock } {
+    let .Some(value) = req.header(HEADER_TIMEOUT) else { return false }
+    let .Some(ms) = parse_timeout(value) else { return false }
+    std.sys.Clock.now() >= start_ns + ms * NS_PER_MS
+}
+
+/// Whether the request is well formed enough to answer as expired rather than let its handler
+/// report the protocol error it would normally get.
+priv fn can_answer_expired(req: http.Request) -> bool {
+    if (req.header(HEADER_VERSION) ?? PROTOCOL_VERSION) != PROTOCOL_VERSION { return false }
+    if req.method() != .Post { return req.method() == .Get || req.method() == .Head }
+    let content_type = req.header("content-type") ?? ""
+    is_codec(content_type, CONTENT_TYPE_PROTO, .Proto) || is_codec(content_type, CONTENT_TYPE_JSON, .Json)
+        || is_codec(content_type, stream_type(.Proto), .Proto) || is_codec(content_type, stream_type(.Json), .Json)
+}
+
+/// The answer to a call whose timeout passed before a worker took it: a unary error, or a stream's end frame.
+priv fn expired_response(req: http.Request, move e: Error) -> http.Response {
+    let content_type = req.header("content-type") ?? ""
+    let codec: Codec = if is_codec(content_type, stream_type(.Proto), .Proto) {
+        .Proto
+    } else if is_codec(content_type, stream_type(.Json), .Json) {
+        .Json
+    } else {
+        return error_response(e)
+    }
+    let frames: Vec<u8> = []
+    push_frame(mut frames, FLAG_END, end_to_json(StreamEnd { error: .Some(move e) }))
+    http.Response.bytes(200, move frames).with_content_type(stream_type(codec))
 }
 
 /// A [[Live]] that can't send an answer in parts, so a stream is answered in one go.
@@ -284,7 +322,7 @@ priv fn send_work(work: std.sync.Shared<std.sync.Channel<LiveWork>>, move next: 
 }
 
 priv fn cancel_work(move work: LiveWork) {
-    let LiveWork { id: _, job, req: _ } = move work
+    let LiveWork { start_ns: _, id: _, job, req: _ } = move work
     job.cancel()
 }
 
@@ -302,7 +340,7 @@ priv fn drop_work(move ch: std.sync.Channel<LiveWork>) {
 }
 
 /// Hands calls to the workers, and their answers back to the server.
-priv layer LiveWorkers(hub: LiveHub, work: std.sync.Shared<std.sync.Channel<LiveWork>>): http.WorkerLane {
+priv layer LiveWorkers(hub: LiveHub, work: std.sync.Shared<std.sync.Channel<LiveWork>>): http.WorkerLane needs { std.sys.Clock } {
     fn is_active() -> bool { true }
     fn is_closed() -> bool { false }
     fn max_response_bytes() -> u64 { LIVE_REPLY }
@@ -322,10 +360,11 @@ priv layer LiveWorkers(hub: LiveHub, work: std.sync.Shared<std.sync.Channel<Live
         let .Some(job) = start_job(hub, conn) else { return .Err((busy, move req)) }
         // Before a worker can look for it. `on_close` removes it, also when no worker takes the call.
         hub.add_stream(meta.request_id)
-        match send_work(work, LiveWork { id: meta.request_id, job, req }) {
+        let start_ns = std.sys.Clock.now()
+        match send_work(work, LiveWork { start_ns, id: meta.request_id, job, req }) {
             .None => .Ok(()),
             .Some(back) => {
-                let LiveWork { id: _, job: unused, req: r } = move back
+                let LiveWork { start_ns: _, id: _, job: unused, req: r } = move back
                 unused.cancel()
                 .Err((busy, move r))
             },
