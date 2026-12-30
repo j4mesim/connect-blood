@@ -105,11 +105,11 @@ consumer() {
 		        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
 		        Dep { name: "protoc_gen", source: .Git { url: "file://$folder/connect-blood", rev: "$(git rev-parse HEAD)", path: "plugins/shared" }, caps: [.Process, .Stdio] }
 		        Dep { name: "proto", source: .Blood, caps: [] }
+		        Dep { name: "tls", source: .Blood, caps: [.Fs] }
 		    ]
 		    grants: [
-		        Grant { via: ["http", "schedule"], caps: [.Clock] }
-		        Grant { via: ["http", "tls"], caps: [.Fs] }
-		        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+		        Grant { source: .Blood, via: ["http", "schedule"], caps: [.Clock] }
+		        Grant { source: .Blood, via: ["http", "tls.io"], caps: [.Fs, .Net] }
 		    ]
 		}
 	END

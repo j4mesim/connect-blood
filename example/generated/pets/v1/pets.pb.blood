@@ -277,7 +277,34 @@ pub fn Pet.decode(data: [u8], opts: proto.Options) -> Pet fails { proto.Error } 
 }
 
 pub fn Pet.merge_reader(move msg: Pet, mut r: proto.Reader, data: [u8]) -> Pet fails { proto.Error } {
-    let out: Pet = msg
+    let _m = Pet.Merger.new(move msg)
+    _m = Pet.Merger.merge_reader(move _m, mut r, data)?
+    Pet.Merger.finish(move _m)
+}
+
+/// Owning merger that reuses lazy map-key indexes across reads.
+pub struct Pet.Merger {
+    priv value: Pet,
+    priv m_5: std.Option<std.Box<std.BTreeMap<str, u64>>> = .None,
+}
+
+/// Wraps `msg` for sequential `merge_reader` calls.
+pub fn Pet.Merger.new(move msg: Pet) -> Pet.Merger {
+    Pet.Merger { value: msg }
+}
+
+/// Flushes active nested mergers and returns the merged message.
+pub fn Pet.Merger.finish(move merger: Pet.Merger) -> Pet {
+    merger.value
+}
+
+/// Merges `r` into `merger`, returning it or discarding it on `proto.Error`.
+pub fn Pet.Merger.merge_reader(
+    move merger: Pet.Merger,
+    mut r: proto.Reader,
+    data: [u8],
+) -> Pet.Merger fails { proto.Error } {
+    let out: Pet = merger.value
     while r.next(data)? is .Some(f) {
         match f.number() {
             1 if f.wire() is .Varint => out.pet_id = r.int64(data, f)?,
@@ -288,7 +315,9 @@ pub fn Pet.merge_reader(move msg: Pet, mut r: proto.Reader, data: [u8]) -> Pet f
                 let sub = r.child(data, f)?
                 let entry = Pet_CostsEntry {}
                 let incoming = Pet_CostsEntry.merge_reader(move entry, mut sub, data)?
-                let idx: std.Option<u64> = find_index_Pet_CostsEntry(out.costs, incoming.key)
+                let idx: std.Option<u64> = find_index_Pet_CostsEntry(
+                    out.costs, mut merger.m_5, incoming.key,
+                )
                 match idx {
                     .Some(i) => {
                         let Pet_CostsEntry { key: _, value, unknown } = move incoming
@@ -329,14 +358,41 @@ pub fn Pet.merge_reader(move msg: Pet, mut r: proto.Reader, data: [u8]) -> Pet f
             _ => r.keep_unknown(data, f, mut out.unknown)?,
         }
     }
-    out
+    merger.value = out
+    merger
 }
 
-priv fn find_index_Pet_CostsEntry(items: std.Vec<Pet_CostsEntry>, key: str) -> std.Option<u64> {
-    for i in 0..items.len() {
-        if items[i].key == key { return .Some(i) }
+priv fn find_index_Pet_CostsEntry(
+    items: std.Vec<Pet_CostsEntry>,
+    mut slot: std.Option<std.Box<std.BTreeMap<str, u64>>>,
+    key: str,
+) -> std.Option<u64> {
+    let n = items.len()
+    if n <= 8 {
+        for i in 0..n {
+            if items[i].key == key { return .Some(i) }
+        }
+        return .None
     }
-    .None
+    let b = match slot.take() {
+        .Some(existing) => existing,
+        .None => {
+            let seeded: std.BTreeMap<str, u64> = std.BTreeMap.new()
+            for i in 0..n {
+                let k = items[i].key
+                if !seeded.contains(k) { seeded.insert(k.clone(), i) }
+            }
+            std.Box.new(move seeded)
+        },
+    }
+    let hit = {
+        let s = b.view_of_mut()
+        let found = s[0].get_cloned(key)
+        if found is .None { s[0].insert(key.clone(), n) }
+        found
+    }
+    slot = .Some(move b)
+    hit
 }
 
 pub const PETS_SERVICE: str = "pets.v1.Pets"

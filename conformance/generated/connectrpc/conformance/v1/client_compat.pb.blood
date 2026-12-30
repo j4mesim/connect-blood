@@ -532,25 +532,60 @@ pub fn WireDetails.decode(data: [u8], opts: proto.Options) -> WireDetails fails 
 }
 
 pub fn WireDetails.merge_reader(move msg: WireDetails, mut r: proto.Reader, data: [u8]) -> WireDetails fails { proto.Error } {
-    let out: WireDetails = msg
+    let _m = WireDetails.Merger.new(move msg)
+    _m = WireDetails.Merger.merge_reader(move _m, mut r, data)?
+    WireDetails.Merger.finish(move _m)
+}
+
+/// Owning merger that reuses lazy map-key indexes across reads.
+pub struct WireDetails.Merger {
+    priv value: WireDetails,
+    priv s_2: buf<google.protobuf.Struct.Merger> = std.buf.new(),
+}
+
+/// Wraps `msg` for sequential `merge_reader` calls.
+pub fn WireDetails.Merger.new(move msg: WireDetails) -> WireDetails.Merger {
+    WireDetails.Merger { value: msg }
+}
+
+/// Flushes active nested mergers and returns the merged message.
+@inline(never)
+pub fn WireDetails.Merger.finish(move merger: WireDetails.Merger) -> WireDetails {
+    if merger.s_2.len() != 0 {
+        let _c = merger.s_2.pop()
+        let _v = google.protobuf.Struct.Merger.finish(move _c)
+        merger.value.connect_error_raw = .Some(move _v)
+    }
+    merger.value
+}
+
+/// Merges `r` into `merger`, returning it or discarding it on `proto.Error`.
+@inline(never)
+pub fn WireDetails.Merger.merge_reader(
+    move merger: WireDetails.Merger,
+    mut r: proto.Reader,
+    data: [u8],
+) -> WireDetails.Merger fails { proto.Error } {
+    let out: WireDetails = merger.value
     while r.next(data)? is .Some(f) {
         match f.number() {
             1 if f.wire() is .Varint => out.actual_status_code = r.int32(data, f)?,
-            2 if f.wire() is .LengthDelimited =>
-                {
-                    let sub = r.child(data, f)?
-                    match out.connect_error_raw {
-                        .Some(base) => {
-                            let merged = google.protobuf.Struct.merge_reader(move base, mut sub, data)?
-                            out.connect_error_raw = .Some(merged)
-                        },
-                        .None => {
-                            let fresh = google.protobuf.Struct {}
-                            let merged = google.protobuf.Struct.merge_reader(move fresh, mut sub, data)?
-                            out.connect_error_raw = .Some(merged)
-                        },
-                    }
-                },
+            2 if f.wire() is .LengthDelimited => {
+                let sub = r.child(data, f)?
+                let _c = if merger.s_2.len() != 0 {
+                    merger.s_2.pop()
+                } else {
+                    let _m = if out.connect_error_raw.take() is .Some(_p) {
+                        _p
+                    } else { google.protobuf.Struct {} }
+                    google.protobuf.Struct.Merger.new(move _m)
+                }
+                let _m = google.protobuf.Struct.Merger.merge_reader(
+                    move _c, mut sub, data,
+                )?
+                merger.s_2.reserve(1)
+                merger.s_2.push(move _m)
+            },
             3 if f.wire() is .LengthDelimited => {
                 let sub = r.child(data, f)?
                 let fresh = Header {}
@@ -561,5 +596,6 @@ pub fn WireDetails.merge_reader(move msg: WireDetails, mut r: proto.Reader, data
             _ => r.keep_unknown(data, f, mut out.unknown)?,
         }
     }
-    out
+    merger.value = out
+    merger
 }

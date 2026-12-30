@@ -417,7 +417,7 @@ priv fn elapsed_ms(from: u64) -> u64 needs { std.sys.Clock } { (std.sys.Clock.no
 priv const LOCAL: http.ClientReactorConfig = http.ClientReactorConfig { allow_http: true, allow_private_ips: true }
 
 test "a live stream sends its headers and each message at once, then its error and trailers" {
-    provide { std.sys.Host, http.DnsLookup, std.tasks.PoolTasks, http.Client.Reactor(LOCAL) } {
+    provide { std.sys.Host, http.DnsLookup, std.tasks.PoolTasks, http.Client.Reactor(LOCAL), tls.Disabled } {
         let count = std.sync.Shared.new_atomic<u64>(0)
         defer count.release_atomic()
         assert seen(.WatchTwo, count)? == ["x-kennel: 1", "Rex", "a wait", "Tom", "a wait", "no more pets, x-cost: 1", "stopped"]
@@ -425,7 +425,7 @@ test "a live stream sends its headers and each message at once, then its error a
 }
 
 test "a live stream may fail before its first message" {
-    provide { std.sys.Host, http.DnsLookup, std.tasks.PoolTasks, http.Client.Reactor(LOCAL) } {
+    provide { std.sys.Host, http.DnsLookup, std.tasks.PoolTasks, http.Client.Reactor(LOCAL), tls.Disabled } {
         let count = std.sync.Shared.new_atomic<u64>(0)
         defer count.release_atomic()
         assert seen(.WatchNone, count)? == ["x-kennel: 1", "no pets, x-cost: 1", "stopped"]
@@ -433,7 +433,7 @@ test "a live stream may fail before its first message" {
 }
 
 test "a live message may be larger than the HTTP server's queue" {
-    provide { std.sys.Host, http.DnsLookup, std.tasks.PoolTasks, http.Client.Reactor(LOCAL) } {
+    provide { std.sys.Host, http.DnsLookup, std.tasks.PoolTasks, http.Client.Reactor(LOCAL), tls.Disabled } {
         let count = std.sync.Shared.new_atomic<u64>(0)
         defer count.release_atomic()
         assert seen(.WatchHuge, count)? == ["x-kennel: 1", "1000000 bytes", "the end", "stopped"]
@@ -441,7 +441,7 @@ test "a live message may be larger than the HTTP server's queue" {
 }
 
 test "a slow call doesn't hold up the others, whichever service they are for" {
-    provide { std.sys.Host, http.DnsLookup, std.tasks.PoolTasks, http.Client.Reactor(LOCAL) } {
+    provide { std.sys.Host, http.DnsLookup, std.tasks.PoolTasks, http.Client.Reactor(LOCAL), tls.Disabled } {
         let count = std.sync.Shared.new_atomic<u64>(0)
         defer count.release_atomic()
         assert seen(.CallDuringSlowCall, count, connectrpc.LiveOptions { workers: 2 })? == ["slow call runs: true", "300 cents", "at once: true", "Rex", "stopped"]
@@ -449,7 +449,7 @@ test "a slow call doesn't hold up the others, whichever service they are for" {
 }
 
 test "a handler hears that its client left" {
-    provide { std.sys.Host, http.DnsLookup, std.tasks.PoolTasks, http.Client.Reactor(LOCAL) } {
+    provide { std.sys.Host, http.DnsLookup, std.tasks.PoolTasks, http.Client.Reactor(LOCAL), tls.Disabled } {
         let count = std.sync.Shared.new_atomic<u64>(0)
         defer count.release_atomic()
         assert seen(.LeaveEarly, count)? == ["a pet: true, stopped: 0", "stopped: true", "a pet: true, stopped: 0", "stopped: true", "stopped"]
@@ -457,7 +457,7 @@ test "a handler hears that its client left" {
 }
 
 test "a server stops although a stream's client isn't reading" {
-    provide { std.sys.Host, http.DnsLookup, std.tasks.PoolTasks, http.Client.Reactor(LOCAL) } {
+    provide { std.sys.Host, http.DnsLookup, std.tasks.PoolTasks, http.Client.Reactor(LOCAL), tls.Disabled } {
         let count = std.sync.Shared.new_atomic<u64>(0)
         defer count.release_atomic()
         assert seen(.NeverRead, count)? == ["stopped: 0", "stopped: true", "stopped"]
@@ -465,7 +465,7 @@ test "a server stops although a stream's client isn't reading" {
 }
 
 test "calls wait for a worker up to a limit and expired calls never run" {
-    provide { std.sys.Host, http.DnsLookup, std.tasks.PoolTasks, http.Client.Reactor(LOCAL) } {
+    provide { std.sys.Host, http.DnsLookup, std.tasks.PoolTasks, http.Client.Reactor(LOCAL), tls.Disabled } {
         let count = std.sync.Shared.new_atomic<u64>(0)
         defer count.release_atomic()
         assert seen(.Crowd, count, connectrpc.LiveOptions { workers: 1, waiting: 1 })? == ["unavailable", "deadline_exceeded", "stopped: true", "Rex", "stopped"]
@@ -474,7 +474,7 @@ test "calls wait for a worker up to a limit and expired calls never run" {
 }
 
 test "an expired stream gets a stream error, not a unary one" {
-    provide { std.sys.Host, http.DnsLookup, std.tasks.PoolTasks, http.Client.Reactor(LOCAL) } {
+    provide { std.sys.Host, http.DnsLookup, std.tasks.PoolTasks, http.Client.Reactor(LOCAL), tls.Disabled } {
         let count = std.sync.Shared.new_atomic<u64>(0)
         defer count.release_atomic()
         assert seen(.ExpiredStream, count)? == [
@@ -486,7 +486,7 @@ test "an expired stream gets a stream error, not a unary one" {
 }
 
 test "an expired unary call gets a unary error and does not run" {
-    provide { std.sys.Host, http.DnsLookup, std.tasks.PoolTasks, http.Client.Reactor(LOCAL) } {
+    provide { std.sys.Host, http.DnsLookup, std.tasks.PoolTasks, http.Client.Reactor(LOCAL), tls.Disabled } {
         let count = std.sync.Shared.new_atomic<u64>(0)
         defer count.release_atomic()
         assert seen(.ExpiredUnary, count, connectrpc.LiveOptions { workers: 1, waiting: 1 })? == [
@@ -497,7 +497,7 @@ test "an expired unary call gets a unary error and does not run" {
 }
 
 test "invalid requests with an expired timeout keep their protocol errors" {
-    provide { std.sys.Host, http.DnsLookup, std.tasks.PoolTasks, http.Client.Reactor(LOCAL) } {
+    provide { std.sys.Host, http.DnsLookup, std.tasks.PoolTasks, http.Client.Reactor(LOCAL), tls.Disabled } {
         let count = std.sync.Shared.new_atomic<u64>(0)
         defer count.release_atomic()
         assert seen(.ExpiredInvalid, count)? == ["415", "400", "invalid_argument", "415", "stopped"]
@@ -506,7 +506,7 @@ test "invalid requests with an expired timeout keep their protocol errors" {
 }
 
 test "a queued call whose client left never runs" {
-    provide { std.sys.Host, http.DnsLookup, std.tasks.PoolTasks, http.Client.Reactor(LOCAL) } {
+    provide { std.sys.Host, http.DnsLookup, std.tasks.PoolTasks, http.Client.Reactor(LOCAL), tls.Disabled } {
         let count = std.sync.Shared.new_atomic<u64>(0)
         defer count.release_atomic()
         let lines = seen(.LeftWaiting, count, connectrpc.LiveOptions { workers: 1, waiting: 1 })?
@@ -521,7 +521,7 @@ test "a queued call whose client left never runs" {
 }
 
 test "a live server has routes of its own, and answers what matches none" {
-    provide { std.sys.Host, http.DnsLookup, std.tasks.PoolTasks, http.Client.Reactor(LOCAL) } {
+    provide { std.sys.Host, http.DnsLookup, std.tasks.PoolTasks, http.Client.Reactor(LOCAL), tls.Disabled } {
         let count = std.sync.Shared.new_atomic<u64>(0)
         defer count.release_atomic()
         assert seen(.OtherRoutes, count)? == ["200", "404", "405", "stopped"]

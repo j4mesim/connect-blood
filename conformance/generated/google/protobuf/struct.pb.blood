@@ -60,26 +60,33 @@ pub fn Struct_FieldsEntry.decode(data: [u8], opts: proto.Options) -> Struct_Fiel
 
 pub fn Struct_FieldsEntry.merge_reader(move msg: Struct_FieldsEntry, mut r: proto.Reader, data: [u8]) -> Struct_FieldsEntry fails { proto.Error } {
     let out: Struct_FieldsEntry = msg
+    let _map_s_2: buf<Value.Merger> = std.buf.new()
     while r.next(data)? is .Some(f) {
         match f.number() {
             1 if f.wire() is .LengthDelimited => out.key = r.string(data, f)?,
-            2 if f.wire() is .LengthDelimited =>
-                {
-                    let sub = r.child(data, f)?
-                    match out.value {
-                        .Some(base) => {
-                            let merged = Value.merge_reader(move base, mut sub, data)?
-                            out.value = .Some(merged)
-                        },
-                        .None => {
-                            let fresh = Value {}
-                            let merged = Value.merge_reader(move fresh, mut sub, data)?
-                            out.value = .Some(merged)
-                        },
-                    }
-                },
+            2 if f.wire() is .LengthDelimited => {
+                let sub = r.child(data, f)?
+                let _c = if _map_s_2.len() != 0 {
+                    _map_s_2.pop()
+                } else {
+                    let _m = if out.value.take() is .Some(_p) {
+                        _p
+                    } else { Value {} }
+                    Value.Merger.new(move _m)
+                }
+                let _m = Value.Merger.merge_reader(
+                    move _c, mut sub, data,
+                )?
+                _map_s_2.reserve(1)
+                _map_s_2.push(move _m)
+            },
             _ => r.keep_unknown(data, f, mut out.unknown)?,
         }
+    }
+    if _map_s_2.len() != 0 {
+        let _c = _map_s_2.pop()
+        let _v = Value.Merger.finish(move _c)
+        out.value = .Some(move _v)
     }
     out
 }
@@ -127,14 +134,43 @@ pub fn Struct.decode(data: [u8], opts: proto.Options) -> Struct fails { proto.Er
 }
 
 pub fn Struct.merge_reader(move msg: Struct, mut r: proto.Reader, data: [u8]) -> Struct fails { proto.Error } {
-    let out: Struct = msg
+    let _m = Struct.Merger.new(move msg)
+    _m = Struct.Merger.merge_reader(move _m, mut r, data)?
+    Struct.Merger.finish(move _m)
+}
+
+/// Owning merger that reuses lazy map-key indexes across reads.
+pub struct Struct.Merger {
+    priv value: Struct,
+    priv m_1: std.Option<std.Box<std.BTreeMap<str, u64>>> = .None,
+}
+
+/// Wraps `msg` for sequential `merge_reader` calls.
+pub fn Struct.Merger.new(move msg: Struct) -> Struct.Merger {
+    Struct.Merger { value: msg }
+}
+
+/// Flushes active nested mergers and returns the merged message.
+pub fn Struct.Merger.finish(move merger: Struct.Merger) -> Struct {
+    merger.value
+}
+
+/// Merges `r` into `merger`, returning it or discarding it on `proto.Error`.
+pub fn Struct.Merger.merge_reader(
+    move merger: Struct.Merger,
+    mut r: proto.Reader,
+    data: [u8],
+) -> Struct.Merger fails { proto.Error } {
+    let out: Struct = merger.value
     while r.next(data)? is .Some(f) {
         match f.number() {
             1 if f.wire() is .LengthDelimited => {
                 let sub = r.child(data, f)?
                 let entry = Struct_FieldsEntry {}
                 let incoming = Struct_FieldsEntry.merge_reader(move entry, mut sub, data)?
-                let idx: std.Option<u64> = find_index_Struct_FieldsEntry(out.fields, incoming.key)
+                let idx: std.Option<u64> = find_index_Struct_FieldsEntry(
+                    out.fields, mut merger.m_1, incoming.key,
+                )
                 match idx {
                     .Some(i) => {
                         let Struct_FieldsEntry { key: _, value, unknown } = move incoming
@@ -155,14 +191,41 @@ pub fn Struct.merge_reader(move msg: Struct, mut r: proto.Reader, data: [u8]) ->
             _ => r.keep_unknown(data, f, mut out.unknown)?,
         }
     }
-    out
+    merger.value = out
+    merger
 }
 
-priv fn find_index_Struct_FieldsEntry(items: std.Vec<Struct_FieldsEntry>, key: str) -> std.Option<u64> {
-    for i in 0..items.len() {
-        if items[i].key == key { return .Some(i) }
+priv fn find_index_Struct_FieldsEntry(
+    items: std.Vec<Struct_FieldsEntry>,
+    mut slot: std.Option<std.Box<std.BTreeMap<str, u64>>>,
+    key: str,
+) -> std.Option<u64> {
+    let n = items.len()
+    if n <= 8 {
+        for i in 0..n {
+            if items[i].key == key { return .Some(i) }
+        }
+        return .None
     }
-    .None
+    let b = match slot.take() {
+        .Some(existing) => existing,
+        .None => {
+            let seeded: std.BTreeMap<str, u64> = std.BTreeMap.new()
+            for i in 0..n {
+                let k = items[i].key
+                if !seeded.contains(k) { seeded.insert(k.clone(), i) }
+            }
+            std.Box.new(move seeded)
+        },
+    }
+    let hit = {
+        let s = b.view_of_mut()
+        let found = s[0].get_cloned(key)
+        if found is .None { s[0].insert(key.clone(), n) }
+        found
+    }
+    slot = .Some(move b)
+    hit
 }
 
 @derive(std.Eq, std.Show)
@@ -226,26 +289,78 @@ pub fn Value.decode(data: [u8], opts: proto.Options) -> Value fails { proto.Erro
 }
 
 pub fn Value.merge_reader(move msg: Value, mut r: proto.Reader, data: [u8]) -> Value fails { proto.Error } {
-    let out: Value = msg
+    let _m = Value.Merger.new(move msg)
+    _m = Value.Merger.merge_reader(move _m, mut r, data)?
+    Value.Merger.finish(move _m)
+}
+
+/// Owning merger that reuses lazy map-key indexes across reads.
+pub struct Value.Merger {
+    priv value: Value,
+    priv s_5: buf<Struct.Merger> = std.buf.new(),
+}
+
+/// Wraps `msg` for sequential `merge_reader` calls.
+pub fn Value.Merger.new(move msg: Value) -> Value.Merger {
+    Value.Merger { value: msg }
+}
+
+/// Flushes active nested mergers and returns the merged message.
+@inline(never)
+pub fn Value.Merger.finish(move merger: Value.Merger) -> Value {
+    if merger.s_5.len() != 0 {
+        let _c = merger.s_5.pop()
+        let _v = Struct.Merger.finish(move _c)
+        merger.value.kind = .Some(.StructValue(move _v))
+    }
+    merger.value
+}
+
+/// Merges `r` into `merger`, returning it or discarding it on `proto.Error`.
+@inline(never)
+pub fn Value.Merger.merge_reader(
+    move merger: Value.Merger,
+    mut r: proto.Reader,
+    data: [u8],
+) -> Value.Merger fails { proto.Error } {
+    let out: Value = merger.value
     while r.next(data)? is .Some(f) {
         match f.number() {
-            1 if f.wire() is .Varint => out.kind = .Some(.NullValue(NullValue.from_i32(r.enum_i32(data, f)?))),
-            2 if f.wire() is .Fixed64 => out.kind = .Some(.NumberValue(r.double(data, f)?)),
-            3 if f.wire() is .LengthDelimited => out.kind = .Some(.StringValue(r.string(data, f)?)),
-            4 if f.wire() is .Varint => out.kind = .Some(.BoolValue(r.bool(data, f)?)),
+            1 if f.wire() is .Varint => {
+                let _v = NullValue.from_i32(r.enum_i32(data, f)?)
+                merger.s_5 = std.buf.new()
+                out.kind = .Some(.NullValue(_v))
+            },
+            2 if f.wire() is .Fixed64 => {
+                let _v = r.double(data, f)?
+                merger.s_5 = std.buf.new()
+                out.kind = .Some(.NumberValue(_v))
+            },
+            3 if f.wire() is .LengthDelimited => {
+                let _v = r.string(data, f)?
+                merger.s_5 = std.buf.new()
+                out.kind = .Some(.StringValue(_v))
+            },
+            4 if f.wire() is .Varint => {
+                let _v = r.bool(data, f)?
+                merger.s_5 = std.buf.new()
+                out.kind = .Some(.BoolValue(_v))
+            },
             5 if f.wire() is .LengthDelimited => {
                 let sub = r.child(data, f)?
-                match out.kind {
-                    .Some(.StructValue(base)) => {
-                        let merged = Struct.merge_reader(move base, mut sub, data)?
-                        out.kind = .Some(.StructValue(merged))
-                    },
-                    _ => {
-                        let fresh = Struct {}
-                        let merged = Struct.merge_reader(move fresh, mut sub, data)?
-                        out.kind = .Some(.StructValue(merged))
-                    },
+                let _c = if merger.s_5.len() != 0 {
+                    merger.s_5.pop()
+                } else {
+                    let _m = if out.kind.take() is .Some(.StructValue(_p)) {
+                        _p
+                    } else { Struct {} }
+                    Struct.Merger.new(move _m)
                 }
+                let _m = Struct.Merger.merge_reader(
+                    move _c, mut sub, data,
+                )?
+                merger.s_5.reserve(1)
+                merger.s_5.push(move _m)
             },
             6 if f.wire() is .LengthDelimited => {
                 let sub = r.child(data, f)?
@@ -260,11 +375,13 @@ pub fn Value.merge_reader(move msg: Value, mut r: proto.Reader, data: [u8]) -> V
                         out.kind = .Some(.ListValue(merged))
                     },
                 }
+                merger.s_5 = std.buf.new()
             },
             _ => r.keep_unknown(data, f, mut out.unknown)?,
         }
     }
-    out
+    merger.value = out
+    merger
 }
 
 @derive(std.Eq, std.Show, std.Default)
