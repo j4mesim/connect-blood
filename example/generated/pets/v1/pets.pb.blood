@@ -311,45 +311,8 @@ pub fn Pet.Merger.merge_reader(
             2 if f.wire() is .LengthDelimited => out.name = r.string(data, f)?,
             3 if f.wire() is .Varint => out.mood = Mood.from_i32(r.enum_i32(data, f)?),
             4 if f.wire() is .Varint => out.age = .Some(r.int32(data, f)?),
-            5 if f.wire() is .LengthDelimited => {
-                let sub = r.child(data, f)?
-                let entry = Pet_CostsEntry {}
-                let incoming = Pet_CostsEntry.merge_reader(move entry, mut sub, data)?
-                let idx: std.Option<u64> = find_index_Pet_CostsEntry(
-                    out.costs, mut merger.m_5, incoming.key,
-                )
-                match idx {
-                    .Some(i) => {
-                        let Pet_CostsEntry { key: _, value, unknown } = move incoming
-                        out.costs[i].value = value
-                        let _u_add: u64 = unknown.len()
-                        if _u_add > 0 {
-                            let _u_have: u64 = out.costs[i].unknown.len()
-                            let _u_max: u64 = r.options().max_unknown_bytes
-                            if _u_have > _u_max || _u_add > _u_max - _u_have {
-                                fail proto.Error { at: f.start(), fault: .UnknownLimit { max: _u_max } }
-                            }
-                            proto.UnknownFields.push_raw(mut out.costs[i].unknown, unknown.view_of())
-                        }
-                    },
-                    .None => out.costs.push(incoming),
-                }
-            },
-            6 if f.wire() is .LengthDelimited =>
-                {
-                    let sub = r.child(data, f)?
-                    match out.born {
-                        .Some(base) => {
-                            let merged = google.protobuf.Timestamp.merge_reader(move base, mut sub, data)?
-                            out.born = .Some(merged)
-                        },
-                        .None => {
-                            let fresh = google.protobuf.Timestamp {}
-                            let merged = google.protobuf.Timestamp.merge_reader(move fresh, mut sub, data)?
-                            out.born = .Some(merged)
-                        },
-                    }
-                },
+            5 if f.wire() is .LengthDelimited => out.merge_f_5(mut merger.m_5, mut r, data, f)?,
+            6 if f.wire() is .LengthDelimited => out.merge_f_6(mut r, data, f)?,
             7 if f.wire() is .Varint | .LengthDelimited => {
                 let raw: std.Vec<i32> = []
                 r.read_repeated_enum_i32(data, f, mut raw)?
@@ -360,6 +323,54 @@ pub fn Pet.Merger.merge_reader(
     }
     merger.value = out
     merger
+}
+
+@inline(never)
+priv fn Pet.merge_f_5(
+    mut out: Pet,
+    mut _mslot: std.Option<std.Box<std.BTreeMap<str, u64>>>,
+    mut r: proto.Reader, data: [u8], f: proto.Field,
+) fails { proto.Error } {
+    let sub = r.child(data, f)?
+    let entry = Pet_CostsEntry {}
+    let incoming = Pet_CostsEntry.merge_reader(move entry, mut sub, data)?
+    let idx: std.Option<u64> = find_index_Pet_CostsEntry(
+        out.costs, mut _mslot, incoming.key,
+    )
+    match idx {
+        .Some(i) => {
+            let Pet_CostsEntry { key: _, value, unknown } = move incoming
+            out.costs[i].value = value
+            let _u_add: u64 = unknown.len()
+            if _u_add > 0 {
+                let _u_have: u64 = out.costs[i].unknown.len()
+                let _u_max: u64 = r.options().max_unknown_bytes
+                if _u_have > _u_max || _u_add > _u_max - _u_have {
+                    fail proto.Error { at: f.start(), fault: .UnknownLimit { max: _u_max } }
+                }
+                proto.UnknownFields.push_raw(mut out.costs[i].unknown, unknown.view_of())
+            }
+        },
+        .None => out.costs.push(incoming),
+    }
+}
+
+@inline(never)
+priv fn Pet.merge_f_6(
+    mut out: Pet, mut r: proto.Reader, data: [u8], f: proto.Field,
+) fails { proto.Error } {
+    let sub = r.child(data, f)?
+    match out.born.take() {
+        .Some(base) => {
+            let merged = google.protobuf.Timestamp.merge_reader(move base, mut sub, data)?
+            out.born = .Some(merged)
+        },
+        .None => {
+            let fresh = google.protobuf.Timestamp {}
+            let merged = google.protobuf.Timestamp.merge_reader(move fresh, mut sub, data)?
+            out.born = .Some(merged)
+        },
+    }
 }
 
 priv fn find_index_Pet_CostsEntry(

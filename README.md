@@ -12,8 +12,8 @@ It does unary and streaming calls, binary Protobuf and JSON, errors with details
 
 - **Pre-alpha**, like Blood itself. APIs will change, and nobody has audited it.
 - **Written mostly by AI.** No person has reviewed every line.
-- **Only Blood 0.0.28 and proto3 schemas** are tested, on Linux x86-64.
-- For Blood 0.0.26 use `v0.9.0`; for 0.0.25 use `v0.8.0`. On 0.0.28 regenerate your messages: map-bearing messages now get `Merger` companions, and Blood 0.0.27+ requires explicit `tls.Tls` and `crypto.Crypto` layers. If a package has no `proto` dependency yet, add `Dep { name: "proto", source: .Blood, caps: [] }` and run `blood pkg lock`.
+- **Only Blood 0.0.30 and proto3 schemas** are tested, on Linux x86-64.
+- For Blood 0.0.26 use `v0.9.0`; for 0.0.25 use `v0.8.0`. On 0.0.30 regenerate your messages: map-bearing messages now get `Merger` companions, and Blood 0.0.27+ requires explicit `tls.Tls` and `crypto.Crypto` layers. If a package has no `proto` dependency yet, add `Dep { name: "proto", source: .Blood, caps: [] }` and run `blood pkg lock`.
 - **Both sides can't stream at once.** That needs HTTP/2, which Blood's `http` package doesn't serve apps over yet. A bidirectional method works when the client sends everything first.
 - **The server speaks HTTP/1.1 only**, and a live one (`serve_live`) needs a proxy in front for TLS.
 - **Request streams arrive in full** before the handler runs.

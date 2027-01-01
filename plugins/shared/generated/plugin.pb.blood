@@ -244,28 +244,43 @@ pub fn FileDescriptorProto.merge_reader(move msg: FileDescriptorProto, mut r: pr
         match f.number() {
             1 if f.wire() is .LengthDelimited => out.name = r.string(data, f)?,
             2 if f.wire() is .LengthDelimited => out.package = r.string(data, f)?,
-            4 if f.wire() is .LengthDelimited => {
-                let sub = r.child(data, f)?
-                let fresh = DescriptorProto {}
-                let item = DescriptorProto.merge_reader(move fresh, mut sub, data)?
-                out.message_type.push(item)
-            },
-            5 if f.wire() is .LengthDelimited => {
-                let sub = r.child(data, f)?
-                let fresh = EnumDescriptorProto {}
-                let item = EnumDescriptorProto.merge_reader(move fresh, mut sub, data)?
-                out.enum_type.push(item)
-            },
-            6 if f.wire() is .LengthDelimited => {
-                let sub = r.child(data, f)?
-                let fresh = ServiceDescriptorProto {}
-                let item = ServiceDescriptorProto.merge_reader(move fresh, mut sub, data)?
-                out.r#service.push(item)
-            },
+            4 if f.wire() is .LengthDelimited => out.merge_f_4(mut r, data, f)?,
+            5 if f.wire() is .LengthDelimited => out.merge_f_5(mut r, data, f)?,
+            6 if f.wire() is .LengthDelimited => out.merge_f_6(mut r, data, f)?,
             _ => r.keep_unknown(data, f, mut out.unknown)?,
         }
     }
     out
+}
+
+@inline(never)
+priv fn FileDescriptorProto.merge_f_4(
+    mut out: FileDescriptorProto, mut r: proto.Reader, data: [u8], f: proto.Field,
+) fails { proto.Error } {
+    let sub = r.child(data, f)?
+    let fresh = DescriptorProto {}
+    let item = DescriptorProto.merge_reader(move fresh, mut sub, data)?
+    out.message_type.push(item)
+}
+
+@inline(never)
+priv fn FileDescriptorProto.merge_f_5(
+    mut out: FileDescriptorProto, mut r: proto.Reader, data: [u8], f: proto.Field,
+) fails { proto.Error } {
+    let sub = r.child(data, f)?
+    let fresh = EnumDescriptorProto {}
+    let item = EnumDescriptorProto.merge_reader(move fresh, mut sub, data)?
+    out.enum_type.push(item)
+}
+
+@inline(never)
+priv fn FileDescriptorProto.merge_f_6(
+    mut out: FileDescriptorProto, mut r: proto.Reader, data: [u8], f: proto.Field,
+) fails { proto.Error } {
+    let sub = r.child(data, f)?
+    let fresh = ServiceDescriptorProto {}
+    let item = ServiceDescriptorProto.merge_reader(move fresh, mut sub, data)?
+    out.r#service.push(item)
 }
 
 @derive(std.Eq, std.Show, std.Default)
@@ -455,22 +470,32 @@ pub fn DescriptorProto.merge_reader(move msg: DescriptorProto, mut r: proto.Read
     while r.next(data)? is .Some(f) {
         match f.number() {
             1 if f.wire() is .LengthDelimited => out.name = r.string(data, f)?,
-            3 if f.wire() is .LengthDelimited => {
-                let sub = r.child(data, f)?
-                let fresh = DescriptorProto {}
-                let item = DescriptorProto.merge_reader(move fresh, mut sub, data)?
-                out.nested_type.push(item)
-            },
-            4 if f.wire() is .LengthDelimited => {
-                let sub = r.child(data, f)?
-                let fresh = EnumDescriptorProto {}
-                let item = EnumDescriptorProto.merge_reader(move fresh, mut sub, data)?
-                out.enum_type.push(item)
-            },
+            3 if f.wire() is .LengthDelimited => out.merge_f_3(mut r, data, f)?,
+            4 if f.wire() is .LengthDelimited => out.merge_f_4(mut r, data, f)?,
             _ => r.keep_unknown(data, f, mut out.unknown)?,
         }
     }
     out
+}
+
+@inline(never)
+priv fn DescriptorProto.merge_f_3(
+    mut out: DescriptorProto, mut r: proto.Reader, data: [u8], f: proto.Field,
+) fails { proto.Error } {
+    let sub = r.child(data, f)?
+    let fresh = DescriptorProto {}
+    let item = DescriptorProto.merge_reader(move fresh, mut sub, data)?
+    out.nested_type.push(item)
+}
+
+@inline(never)
+priv fn DescriptorProto.merge_f_4(
+    mut out: DescriptorProto, mut r: proto.Reader, data: [u8], f: proto.Field,
+) fails { proto.Error } {
+    let sub = r.child(data, f)?
+    let fresh = EnumDescriptorProto {}
+    let item = EnumDescriptorProto.merge_reader(move fresh, mut sub, data)?
+    out.enum_type.push(item)
 }
 
 @derive(std.Eq, std.Show, std.Default)

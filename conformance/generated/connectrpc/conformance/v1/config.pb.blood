@@ -293,37 +293,51 @@ pub fn Config.merge_reader(move msg: Config, mut r: proto.Reader, data: [u8]) ->
     let out: Config = msg
     while r.next(data)? is .Some(f) {
         match f.number() {
-            1 if f.wire() is .LengthDelimited =>
-                {
-                    let sub = r.child(data, f)?
-                    match out.features {
-                        .Some(base) => {
-                            let merged = Features.merge_reader(move base, mut sub, data)?
-                            out.features = .Some(merged)
-                        },
-                        .None => {
-                            let fresh = Features {}
-                            let merged = Features.merge_reader(move fresh, mut sub, data)?
-                            out.features = .Some(merged)
-                        },
-                    }
-                },
-            2 if f.wire() is .LengthDelimited => {
-                let sub = r.child(data, f)?
-                let fresh = ConfigCase {}
-                let item = ConfigCase.merge_reader(move fresh, mut sub, data)?
-                out.include_cases.push(item)
-            },
-            3 if f.wire() is .LengthDelimited => {
-                let sub = r.child(data, f)?
-                let fresh = ConfigCase {}
-                let item = ConfigCase.merge_reader(move fresh, mut sub, data)?
-                out.exclude_cases.push(item)
-            },
+            1 if f.wire() is .LengthDelimited => out.merge_f_1(mut r, data, f)?,
+            2 if f.wire() is .LengthDelimited => out.merge_f_2(mut r, data, f)?,
+            3 if f.wire() is .LengthDelimited => out.merge_f_3(mut r, data, f)?,
             _ => r.keep_unknown(data, f, mut out.unknown)?,
         }
     }
     out
+}
+
+@inline(never)
+priv fn Config.merge_f_1(
+    mut out: Config, mut r: proto.Reader, data: [u8], f: proto.Field,
+) fails { proto.Error } {
+    let sub = r.child(data, f)?
+    match out.features.take() {
+        .Some(base) => {
+            let merged = Features.merge_reader(move base, mut sub, data)?
+            out.features = .Some(merged)
+        },
+        .None => {
+            let fresh = Features {}
+            let merged = Features.merge_reader(move fresh, mut sub, data)?
+            out.features = .Some(merged)
+        },
+    }
+}
+
+@inline(never)
+priv fn Config.merge_f_2(
+    mut out: Config, mut r: proto.Reader, data: [u8], f: proto.Field,
+) fails { proto.Error } {
+    let sub = r.child(data, f)?
+    let fresh = ConfigCase {}
+    let item = ConfigCase.merge_reader(move fresh, mut sub, data)?
+    out.include_cases.push(item)
+}
+
+@inline(never)
+priv fn Config.merge_f_3(
+    mut out: Config, mut r: proto.Reader, data: [u8], f: proto.Field,
+) fails { proto.Error } {
+    let sub = r.child(data, f)?
+    let fresh = ConfigCase {}
+    let item = ConfigCase.merge_reader(move fresh, mut sub, data)?
+    out.exclude_cases.push(item)
 }
 
 @derive(std.Eq, std.Show, std.Default)

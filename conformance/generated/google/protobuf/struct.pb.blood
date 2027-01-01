@@ -346,35 +346,9 @@ pub fn Value.Merger.merge_reader(
                 merger.s_5 = std.buf.new()
                 out.kind = .Some(.BoolValue(_v))
             },
-            5 if f.wire() is .LengthDelimited => {
-                let sub = r.child(data, f)?
-                let _c = if merger.s_5.len() != 0 {
-                    merger.s_5.pop()
-                } else {
-                    let _m = if out.kind.take() is .Some(.StructValue(_p)) {
-                        _p
-                    } else { Struct {} }
-                    Struct.Merger.new(move _m)
-                }
-                let _m = Struct.Merger.merge_reader(
-                    move _c, mut sub, data,
-                )?
-                merger.s_5.reserve(1)
-                merger.s_5.push(move _m)
-            },
+            5 if f.wire() is .LengthDelimited => out.merge_f_5(mut merger.s_5, mut r, data, f)?,
             6 if f.wire() is .LengthDelimited => {
-                let sub = r.child(data, f)?
-                match out.kind {
-                    .Some(.ListValue(base)) => {
-                        let merged = ListValue.merge_reader(move base, mut sub, data)?
-                        out.kind = .Some(.ListValue(merged))
-                    },
-                    _ => {
-                        let fresh = ListValue {}
-                        let merged = ListValue.merge_reader(move fresh, mut sub, data)?
-                        out.kind = .Some(.ListValue(merged))
-                    },
-                }
+                out.merge_f_6(mut r, data, f)?
                 merger.s_5 = std.buf.new()
             },
             _ => r.keep_unknown(data, f, mut out.unknown)?,
@@ -382,6 +356,45 @@ pub fn Value.Merger.merge_reader(
     }
     merger.value = out
     merger
+}
+
+@inline(never)
+priv fn Value.merge_f_5(
+    mut out: Value, mut _slot: buf<Struct.Merger>,
+    mut r: proto.Reader, data: [u8], f: proto.Field,
+) fails { proto.Error } {
+    let sub = r.child(data, f)?
+    let _c = if _slot.len() != 0 {
+        _slot.pop()
+    } else {
+        let _m = if out.kind.take() is .Some(.StructValue(_p)) {
+            _p
+        } else { Struct {} }
+        Struct.Merger.new(move _m)
+    }
+    let _m = Struct.Merger.merge_reader(
+        move _c, mut sub, data,
+    )?
+    _slot.reserve(1)
+    _slot.push(move _m)
+}
+
+@inline(never)
+priv fn Value.merge_f_6(
+    mut out: Value, mut r: proto.Reader, data: [u8], f: proto.Field,
+) fails { proto.Error } {
+    let sub = r.child(data, f)?
+    match out.kind.take() {
+        .Some(.ListValue(base)) => {
+            let merged = ListValue.merge_reader(move base, mut sub, data)?
+            out.kind = .Some(.ListValue(merged))
+        },
+        _ => {
+            let fresh = ListValue {}
+            let merged = ListValue.merge_reader(move fresh, mut sub, data)?
+            out.kind = .Some(.ListValue(merged))
+        },
+    }
 }
 
 @derive(std.Eq, std.Show, std.Default)
