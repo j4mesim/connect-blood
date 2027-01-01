@@ -10,7 +10,7 @@ priv fn run_client() needs {
     let config = http.ClientReactorConfig { allow_http: true, allow_private_ips: true }
     while read_message(mut input)? is .Some(message) {
         let request = connectrpc.conformance.v1.ClientCompatRequest.decode(message, proto.Options {})?
-        let result = provide { http.Client.Reactor(config) } { call(request) }
+        let result = provide { http.Client.Reactor(config), tls.Disabled } { call(request) }
         let response = connectrpc.conformance.v1.ClientCompatResponse { test_name: request.test_name.clone(), result: .Some(result) }
         write_message(connectrpc.conformance.v1.ClientCompatResponse.encode(response))?
     }

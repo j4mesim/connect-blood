@@ -106,90 +106,116 @@ pub fn ClientCompatRequest.merge_reader(move msg: ClientCompatRequest, mut r: pr
             6 if f.wire() is .LengthDelimited => out.host = r.string(data, f)?,
             7 if f.wire() is .Varint => out.port = r.uint32(data, f)?,
             8 if f.wire() is .LengthDelimited => out.server_tls_cert = r.bytes(data, f)?,
-            9 if f.wire() is .LengthDelimited =>
-                {
-                    let sub = r.child(data, f)?
-                    match out.client_tls_creds {
-                        .Some(base) => {
-                            let merged = TLSCreds.merge_reader(move base, mut sub, data)?
-                            out.client_tls_creds = .Some(merged)
-                        },
-                        .None => {
-                            let fresh = TLSCreds {}
-                            let merged = TLSCreds.merge_reader(move fresh, mut sub, data)?
-                            out.client_tls_creds = .Some(merged)
-                        },
-                    }
-                },
+            9 if f.wire() is .LengthDelimited => out.merge_f_9(mut r, data, f)?,
             10 if f.wire() is .Varint => out.message_receive_limit = r.uint32(data, f)?,
             11 if f.wire() is .LengthDelimited => out.r#service = .Some(r.string(data, f)?),
             12 if f.wire() is .LengthDelimited => out.method = .Some(r.string(data, f)?),
             13 if f.wire() is .Varint => out.stream_type = StreamType.from_i32(r.enum_i32(data, f)?),
             14 if f.wire() is .Varint => out.use_get_http_method = r.bool(data, f)?,
             22 if f.wire() is .Varint => out.use_websocket = r.bool(data, f)?,
-            15 if f.wire() is .LengthDelimited => {
-                let sub = r.child(data, f)?
-                let fresh = Header {}
-                let item = Header.merge_reader(move fresh, mut sub, data)?
-                out.request_headers.push(item)
-            },
-            16 if f.wire() is .LengthDelimited => {
-                let sub = r.child(data, f)?
-                let fresh = google.protobuf.Any {}
-                let item = google.protobuf.Any.merge_reader(move fresh, mut sub, data)?
-                out.request_messages.push(item)
-            },
+            15 if f.wire() is .LengthDelimited => out.merge_f_15(mut r, data, f)?,
+            16 if f.wire() is .LengthDelimited => out.merge_f_16(mut r, data, f)?,
             17 if f.wire() is .Varint => out.timeout_ms = .Some(r.uint32(data, f)?),
             18 if f.wire() is .Varint => out.request_delay_ms = r.uint32(data, f)?,
-            19 if f.wire() is .LengthDelimited =>
-                {
-                    let sub = r.child(data, f)?
-                    match out.cancel {
-                        .Some(base) => {
-                            let merged = ClientCompatRequest_Cancel.merge_reader(move base, mut sub, data)?
-                            out.cancel = .Some(merged)
-                        },
-                        .None => {
-                            let fresh = ClientCompatRequest_Cancel {}
-                            let merged = ClientCompatRequest_Cancel.merge_reader(move fresh, mut sub, data)?
-                            out.cancel = .Some(merged)
-                        },
-                    }
-                },
-            20 if f.wire() is .LengthDelimited =>
-                {
-                    let sub = r.child(data, f)?
-                    match out.raw_request {
-                        .Some(base) => {
-                            let merged = RawHTTPRequest.merge_reader(move base, mut sub, data)?
-                            out.raw_request = .Some(merged)
-                        },
-                        .None => {
-                            let fresh = RawHTTPRequest {}
-                            let merged = RawHTTPRequest.merge_reader(move fresh, mut sub, data)?
-                            out.raw_request = .Some(merged)
-                        },
-                    }
-                },
-            21 if f.wire() is .LengthDelimited =>
-                {
-                    let sub = r.child(data, f)?
-                    match out.raw_websocket_request {
-                        .Some(base) => {
-                            let merged = RawWebSocketRequest.merge_reader(move base, mut sub, data)?
-                            out.raw_websocket_request = .Some(merged)
-                        },
-                        .None => {
-                            let fresh = RawWebSocketRequest {}
-                            let merged = RawWebSocketRequest.merge_reader(move fresh, mut sub, data)?
-                            out.raw_websocket_request = .Some(merged)
-                        },
-                    }
-                },
+            19 if f.wire() is .LengthDelimited => out.merge_f_19(mut r, data, f)?,
+            20 if f.wire() is .LengthDelimited => out.merge_f_20(mut r, data, f)?,
+            21 if f.wire() is .LengthDelimited => out.merge_f_21(mut r, data, f)?,
             _ => r.keep_unknown(data, f, mut out.unknown)?,
         }
     }
     out
+}
+
+@inline(never)
+priv fn ClientCompatRequest.merge_f_9(
+    mut out: ClientCompatRequest, mut r: proto.Reader, data: [u8], f: proto.Field,
+) fails { proto.Error } {
+    let sub = r.child(data, f)?
+    match out.client_tls_creds.take() {
+        .Some(base) => {
+            let merged = TLSCreds.merge_reader(move base, mut sub, data)?
+            out.client_tls_creds = .Some(merged)
+        },
+        .None => {
+            let fresh = TLSCreds {}
+            let merged = TLSCreds.merge_reader(move fresh, mut sub, data)?
+            out.client_tls_creds = .Some(merged)
+        },
+    }
+}
+
+@inline(never)
+priv fn ClientCompatRequest.merge_f_15(
+    mut out: ClientCompatRequest, mut r: proto.Reader, data: [u8], f: proto.Field,
+) fails { proto.Error } {
+    let sub = r.child(data, f)?
+    let fresh = Header {}
+    let item = Header.merge_reader(move fresh, mut sub, data)?
+    out.request_headers.push(item)
+}
+
+@inline(never)
+priv fn ClientCompatRequest.merge_f_16(
+    mut out: ClientCompatRequest, mut r: proto.Reader, data: [u8], f: proto.Field,
+) fails { proto.Error } {
+    let sub = r.child(data, f)?
+    let fresh = google.protobuf.Any {}
+    let item = google.protobuf.Any.merge_reader(move fresh, mut sub, data)?
+    out.request_messages.push(item)
+}
+
+@inline(never)
+priv fn ClientCompatRequest.merge_f_19(
+    mut out: ClientCompatRequest, mut r: proto.Reader, data: [u8], f: proto.Field,
+) fails { proto.Error } {
+    let sub = r.child(data, f)?
+    match out.cancel.take() {
+        .Some(base) => {
+            let merged = ClientCompatRequest_Cancel.merge_reader(move base, mut sub, data)?
+            out.cancel = .Some(merged)
+        },
+        .None => {
+            let fresh = ClientCompatRequest_Cancel {}
+            let merged = ClientCompatRequest_Cancel.merge_reader(move fresh, mut sub, data)?
+            out.cancel = .Some(merged)
+        },
+    }
+}
+
+@inline(never)
+priv fn ClientCompatRequest.merge_f_20(
+    mut out: ClientCompatRequest, mut r: proto.Reader, data: [u8], f: proto.Field,
+) fails { proto.Error } {
+    let sub = r.child(data, f)?
+    match out.raw_request.take() {
+        .Some(base) => {
+            let merged = RawHTTPRequest.merge_reader(move base, mut sub, data)?
+            out.raw_request = .Some(merged)
+        },
+        .None => {
+            let fresh = RawHTTPRequest {}
+            let merged = RawHTTPRequest.merge_reader(move fresh, mut sub, data)?
+            out.raw_request = .Some(merged)
+        },
+    }
+}
+
+@inline(never)
+priv fn ClientCompatRequest.merge_f_21(
+    mut out: ClientCompatRequest, mut r: proto.Reader, data: [u8], f: proto.Field,
+) fails { proto.Error } {
+    let sub = r.child(data, f)?
+    match out.raw_websocket_request.take() {
+        .Some(base) => {
+            let merged = RawWebSocketRequest.merge_reader(move base, mut sub, data)?
+            out.raw_websocket_request = .Some(merged)
+        },
+        .None => {
+            let fresh = RawWebSocketRequest {}
+            let merged = RawWebSocketRequest.merge_reader(move fresh, mut sub, data)?
+            out.raw_websocket_request = .Some(merged)
+        },
+    }
 }
 
 @derive(std.Eq, std.Show)
@@ -322,38 +348,48 @@ pub fn ClientCompatResponse.merge_reader(move msg: ClientCompatResponse, mut r: 
     while r.next(data)? is .Some(f) {
         match f.number() {
             1 if f.wire() is .LengthDelimited => out.test_name = r.string(data, f)?,
-            2 if f.wire() is .LengthDelimited => {
-                let sub = r.child(data, f)?
-                match out.result {
-                    .Some(.Response(base)) => {
-                        let merged = ClientResponseResult.merge_reader(move base, mut sub, data)?
-                        out.result = .Some(.Response(merged))
-                    },
-                    _ => {
-                        let fresh = ClientResponseResult {}
-                        let merged = ClientResponseResult.merge_reader(move fresh, mut sub, data)?
-                        out.result = .Some(.Response(merged))
-                    },
-                }
-            },
-            3 if f.wire() is .LengthDelimited => {
-                let sub = r.child(data, f)?
-                match out.result {
-                    .Some(.Error(base)) => {
-                        let merged = ClientErrorResult.merge_reader(move base, mut sub, data)?
-                        out.result = .Some(.Error(merged))
-                    },
-                    _ => {
-                        let fresh = ClientErrorResult {}
-                        let merged = ClientErrorResult.merge_reader(move fresh, mut sub, data)?
-                        out.result = .Some(.Error(merged))
-                    },
-                }
-            },
+            2 if f.wire() is .LengthDelimited => out.merge_f_2(mut r, data, f)?,
+            3 if f.wire() is .LengthDelimited => out.merge_f_3(mut r, data, f)?,
             _ => r.keep_unknown(data, f, mut out.unknown)?,
         }
     }
     out
+}
+
+@inline(never)
+priv fn ClientCompatResponse.merge_f_2(
+    mut out: ClientCompatResponse, mut r: proto.Reader, data: [u8], f: proto.Field,
+) fails { proto.Error } {
+    let sub = r.child(data, f)?
+    match out.result.take() {
+        .Some(.Response(base)) => {
+            let merged = ClientResponseResult.merge_reader(move base, mut sub, data)?
+            out.result = .Some(.Response(merged))
+        },
+        _ => {
+            let fresh = ClientResponseResult {}
+            let merged = ClientResponseResult.merge_reader(move fresh, mut sub, data)?
+            out.result = .Some(.Response(merged))
+        },
+    }
+}
+
+@inline(never)
+priv fn ClientCompatResponse.merge_f_3(
+    mut out: ClientCompatResponse, mut r: proto.Reader, data: [u8], f: proto.Field,
+) fails { proto.Error } {
+    let sub = r.child(data, f)?
+    match out.result.take() {
+        .Some(.Error(base)) => {
+            let merged = ClientErrorResult.merge_reader(move base, mut sub, data)?
+            out.result = .Some(.Error(merged))
+        },
+        _ => {
+            let fresh = ClientErrorResult {}
+            let merged = ClientErrorResult.merge_reader(move fresh, mut sub, data)?
+            out.result = .Some(.Error(merged))
+        },
+    }
 }
 
 @derive(std.Eq, std.Show, std.Default)
@@ -410,39 +446,10 @@ pub fn ClientResponseResult.merge_reader(move msg: ClientResponseResult, mut r: 
     let out: ClientResponseResult = msg
     while r.next(data)? is .Some(f) {
         match f.number() {
-            1 if f.wire() is .LengthDelimited => {
-                let sub = r.child(data, f)?
-                let fresh = Header {}
-                let item = Header.merge_reader(move fresh, mut sub, data)?
-                out.response_headers.push(item)
-            },
-            2 if f.wire() is .LengthDelimited => {
-                let sub = r.child(data, f)?
-                let fresh = ConformancePayload {}
-                let item = ConformancePayload.merge_reader(move fresh, mut sub, data)?
-                out.payloads.push(item)
-            },
-            3 if f.wire() is .LengthDelimited =>
-                {
-                    let sub = r.child(data, f)?
-                    match out.error {
-                        .Some(base) => {
-                            let merged = Error.merge_reader(move base, mut sub, data)?
-                            out.error = .Some(merged)
-                        },
-                        .None => {
-                            let fresh = Error {}
-                            let merged = Error.merge_reader(move fresh, mut sub, data)?
-                            out.error = .Some(merged)
-                        },
-                    }
-                },
-            4 if f.wire() is .LengthDelimited => {
-                let sub = r.child(data, f)?
-                let fresh = Header {}
-                let item = Header.merge_reader(move fresh, mut sub, data)?
-                out.response_trailers.push(item)
-            },
+            1 if f.wire() is .LengthDelimited => out.merge_f_1(mut r, data, f)?,
+            2 if f.wire() is .LengthDelimited => out.merge_f_2(mut r, data, f)?,
+            3 if f.wire() is .LengthDelimited => out.merge_f_3(mut r, data, f)?,
+            4 if f.wire() is .LengthDelimited => out.merge_f_4(mut r, data, f)?,
             5 if f.wire() is .Varint => out.num_unsent_requests = r.int32(data, f)?,
             6 if f.wire() is .Varint => out.http_status_code = .Some(r.int32(data, f)?),
             7 if f.wire() is .LengthDelimited => { let v = r.string(data, f)?; out.feedback.push(v) },
@@ -451,6 +458,54 @@ pub fn ClientResponseResult.merge_reader(move msg: ClientResponseResult, mut r: 
         }
     }
     out
+}
+
+@inline(never)
+priv fn ClientResponseResult.merge_f_1(
+    mut out: ClientResponseResult, mut r: proto.Reader, data: [u8], f: proto.Field,
+) fails { proto.Error } {
+    let sub = r.child(data, f)?
+    let fresh = Header {}
+    let item = Header.merge_reader(move fresh, mut sub, data)?
+    out.response_headers.push(item)
+}
+
+@inline(never)
+priv fn ClientResponseResult.merge_f_2(
+    mut out: ClientResponseResult, mut r: proto.Reader, data: [u8], f: proto.Field,
+) fails { proto.Error } {
+    let sub = r.child(data, f)?
+    let fresh = ConformancePayload {}
+    let item = ConformancePayload.merge_reader(move fresh, mut sub, data)?
+    out.payloads.push(item)
+}
+
+@inline(never)
+priv fn ClientResponseResult.merge_f_3(
+    mut out: ClientResponseResult, mut r: proto.Reader, data: [u8], f: proto.Field,
+) fails { proto.Error } {
+    let sub = r.child(data, f)?
+    match out.error.take() {
+        .Some(base) => {
+            let merged = Error.merge_reader(move base, mut sub, data)?
+            out.error = .Some(merged)
+        },
+        .None => {
+            let fresh = Error {}
+            let merged = Error.merge_reader(move fresh, mut sub, data)?
+            out.error = .Some(merged)
+        },
+    }
+}
+
+@inline(never)
+priv fn ClientResponseResult.merge_f_4(
+    mut out: ClientResponseResult, mut r: proto.Reader, data: [u8], f: proto.Field,
+) fails { proto.Error } {
+    let sub = r.child(data, f)?
+    let fresh = Header {}
+    let item = Header.merge_reader(move fresh, mut sub, data)?
+    out.response_trailers.push(item)
 }
 
 @derive(std.Eq, std.Show, std.Default)
@@ -532,34 +587,81 @@ pub fn WireDetails.decode(data: [u8], opts: proto.Options) -> WireDetails fails 
 }
 
 pub fn WireDetails.merge_reader(move msg: WireDetails, mut r: proto.Reader, data: [u8]) -> WireDetails fails { proto.Error } {
-    let out: WireDetails = msg
+    let _m = WireDetails.Merger.new(move msg)
+    _m = WireDetails.Merger.merge_reader(move _m, mut r, data)?
+    WireDetails.Merger.finish(move _m)
+}
+
+/// Owning merger that reuses lazy map-key indexes across reads.
+pub struct WireDetails.Merger {
+    priv value: WireDetails,
+    priv s_2: buf<google.protobuf.Struct.Merger> = std.buf.new(),
+}
+
+/// Wraps `msg` for sequential `merge_reader` calls.
+pub fn WireDetails.Merger.new(move msg: WireDetails) -> WireDetails.Merger {
+    WireDetails.Merger { value: msg }
+}
+
+/// Flushes active nested mergers and returns the merged message.
+@inline(never)
+pub fn WireDetails.Merger.finish(move merger: WireDetails.Merger) -> WireDetails {
+    if merger.s_2.len() != 0 {
+        let _c = merger.s_2.pop()
+        let _v = google.protobuf.Struct.Merger.finish(move _c)
+        merger.value.connect_error_raw = .Some(move _v)
+    }
+    merger.value
+}
+
+/// Merges `r` into `merger`, returning it or discarding it on `proto.Error`.
+@inline(never)
+pub fn WireDetails.Merger.merge_reader(
+    move merger: WireDetails.Merger,
+    mut r: proto.Reader,
+    data: [u8],
+) -> WireDetails.Merger fails { proto.Error } {
+    let out: WireDetails = merger.value
     while r.next(data)? is .Some(f) {
         match f.number() {
             1 if f.wire() is .Varint => out.actual_status_code = r.int32(data, f)?,
-            2 if f.wire() is .LengthDelimited =>
-                {
-                    let sub = r.child(data, f)?
-                    match out.connect_error_raw {
-                        .Some(base) => {
-                            let merged = google.protobuf.Struct.merge_reader(move base, mut sub, data)?
-                            out.connect_error_raw = .Some(merged)
-                        },
-                        .None => {
-                            let fresh = google.protobuf.Struct {}
-                            let merged = google.protobuf.Struct.merge_reader(move fresh, mut sub, data)?
-                            out.connect_error_raw = .Some(merged)
-                        },
-                    }
-                },
-            3 if f.wire() is .LengthDelimited => {
-                let sub = r.child(data, f)?
-                let fresh = Header {}
-                let item = Header.merge_reader(move fresh, mut sub, data)?
-                out.actual_http_trailers.push(item)
-            },
+            2 if f.wire() is .LengthDelimited => out.merge_f_2(mut merger.s_2, mut r, data, f)?,
+            3 if f.wire() is .LengthDelimited => out.merge_f_3(mut r, data, f)?,
             4 if f.wire() is .LengthDelimited => out.actual_grpcweb_trailers = .Some(r.string(data, f)?),
             _ => r.keep_unknown(data, f, mut out.unknown)?,
         }
     }
-    out
+    merger.value = out
+    merger
+}
+
+@inline(never)
+priv fn WireDetails.merge_f_2(
+    mut out: WireDetails, mut _slot: buf<google.protobuf.Struct.Merger>,
+    mut r: proto.Reader, data: [u8], f: proto.Field,
+) fails { proto.Error } {
+    let sub = r.child(data, f)?
+    let _c = if _slot.len() != 0 {
+        _slot.pop()
+    } else {
+        let _m = if out.connect_error_raw.take() is .Some(_p) {
+            _p
+        } else { google.protobuf.Struct {} }
+        google.protobuf.Struct.Merger.new(move _m)
+    }
+    let _m = google.protobuf.Struct.Merger.merge_reader(
+        move _c, mut sub, data,
+    )?
+    _slot.reserve(1)
+    _slot.push(move _m)
+}
+
+@inline(never)
+priv fn WireDetails.merge_f_3(
+    mut out: WireDetails, mut r: proto.Reader, data: [u8], f: proto.Field,
+) fails { proto.Error } {
+    let sub = r.child(data, f)?
+    let fresh = Header {}
+    let item = Header.merge_reader(move fresh, mut sub, data)?
+    out.actual_http_trailers.push(item)
 }

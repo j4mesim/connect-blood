@@ -3,7 +3,7 @@
 namespace connectrpc.conformance
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, http.DnsLookup, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { std.sys.Host, http.DnsLookup, std.tasks.Tasks = std.tasks.PoolTasks, tls.Disabled } {
         let args = std.os.args_bytes()
         let mode = if args.len() == 1 { std.text.from_utf8_lossy(args[0].view_of()) } else { "" }
         try {
